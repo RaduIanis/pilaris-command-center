@@ -1,0 +1,467 @@
+import { Pool } from "pg";
+import { SCHEMA_SQL } from "./schema";
+import {
+  seedClips,
+  seedCrons,
+  seedMessages,
+  seedMetrics,
+  seedRuns,
+  seedStats,
+  seedSummaries,
+} from "./seed";
+import type { IngestReport, Store } from "./store";
+import type {
+  BrandStats,
+  ChatMessage,
+  Clip,
+  CronJob,
+  IngestBody,
+  JobRun,
+  Metric,
+  Platform,
+  Summary,
+} from "./types";
+import { isPlatform } from "./types";
+
+type SqlValue = string | number | null | Date;
+
+const globalPool = globalThis as unknown as { pilarisPool?: Pool };
+
+function pool(): Pool {
+  if (!globalPool.pilarisPool) {
+    globalPool.pilarisPool = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      max: 3,
+      ssl: process.env.PGSSL === "disable" ? undefined : { rejectUnauthorized: false },
+    });
+  }
+  return globalPool.pilarisPool;
+}
+
+type DbClip = {
+  id: string;
+  platform: string;
+  url: string | null;
+  thumbnail_url: string | null;
+  hook: string;
+  caption: string | null;
+  posted_at: Date;
+  views: number;
+  likes: number;
+  comments: number;
+  format: string | null;
+  duration: number | null;
+  music: string | null;
+  rating: number | null;
+  wins: string | number;
+  losses: string | number;
+};
+
+type DbMetric = { date: string; platform: string; views: number };
+type DbCron = {
+  id: string;
+  name: string;
+  cron: string;
+  label: string;
+  last_run: Date | null;
+  next_run: Date | null;
+  status: string;
+};
+type DbMessage = {
+  id: string;
+  thread_id: string;
+  sender: string;
+  text: string;
+  status: string;
+  created_at: Date;
+};
+type DbRun = { id: string; cron_id: string; status: string; output: string; ran_at: Date };
+type DbStats = { users: number; servers: number; updated_at: Date };
+
+function asPlatform(value: string): Platform {
+  return isPlatform(value) ? value : "tiktok";
+}
+
+function toClip(row: DbClip): Clip {
+  return {
+    id: row.id,
+    platform: asPlatform(row.platform),
+    url: row.url,
+    thumbnail_url: row.thumbnail_url,
+    hook: row.hook,
+    caption: row.caption,
+    posted_at: row.posted_at.toISOString(),
+    views: row.views,
+    likes: row.likes,
+    comments: row.comments,
+    format: row.format,
+    duration: row.duration,
+    music: row.music,
+    rating: row.rating ?? 0,
+    wins: Number(row.wins),
+    losses: Number(row.losses),
+  };
+}
+
+function toCronStatus(value: string): CronJob["status"] {
+  return value === "failed" || value === "running" ? value : "ok";
+}
+
+function toMessage(row: DbMessage): ChatMessage {
+  return {
+    id: Number(row.id),
+    thread_id: row.thread_id,
+    sender: row.sender === "owner" ? "owner" : "assistant",
+    text: row.text,
+    status: row.status,
+    created_at: row.created_at.toISOString(),
+  };
+}
+
+type TableName = "clips" | "metrics" | "crons" | "summaries";
+
+async function upsert(
+  table: TableName,
+  keys: string[],
+  data: Record<string, SqlValue>,
+): Promise<"created" | "updated"> {
+  const cols = Object.keys(data);
+  const payloadCols = [...keys, ...cols.filter((col) => !keys.includes(col))];
+  const values = payloadCols.map((col) => data[col]);
+  const placeholders = payloadCols.map((_, index) => `$${index + 1}`);
+  const updateCols = cols.filter((col) => !keys.includes(col));
+
+  const sql =
+    updateCols.length === 0
+      ? `insert into ${table} (${payloadCols.join(", ")}) values (${placeholders.join(", ")}) on conflict (${keys.join(", ")}) do nothing`
+      : `insert into ${table} (${payloadCols.join(", ")}) values (${placeholders.join(", ")}) on conflict (${keys.join(", ")}) do update set ${[
+          ...updateCols.map((col) => `${col} = excluded.${col}`),
+          "updated_at = now()",
+        ].join(", ")} returning (xmax = 0) as inserted`;
+
+  const result = await pool().query<{ inserted: boolean }>(sql, values);
+  return result.rows[0]?.inserted === true ? "created" : "updated";
+}
+
+const CLIP_SELECT = `
+  select c.id, c.platform, c.url, c.thumbnail_url, c.hook, c.caption, c.posted_at,
+         c.views, c.likes, c.comments, c.format, c.duration, c.music, c.rating,
+         (select count(*) from arena_votes v where v.winner_id = c.id) as wins,
+         (select count(*) from arena_votes v where v.loser_id = c.id) as losses
+  from clips c
+`;
+
+export function createPgStore(): Store {
+  let initPromise: Promise<void> | null = null;
+
+  async function doInit(): Promise<void> {
+    await pool().query(SCHEMA_SQL);
+    const client = await pool().connect();
+    try {
+      await client.query("begin");
+      await client.query("select pg_advisory_xact_lock(727272)");
+      const count = await client.query<{ count: number }>("select count(*)::int as count from clips");
+      if ((count.rows[0]?.count ?? 0) === 0) {
+        for (const clip of seedClips()) {
+          await client.query(
+            `insert into clips (id, platform, url, thumbnail_url, hook, caption, posted_at, views, likes, comments, format, duration, music, rating)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+            [
+              clip.id,
+              clip.platform ?? "tiktok",
+              clip.url ?? null,
+              clip.thumbnail_url ?? null,
+              clip.hook ?? "",
+              clip.caption ?? null,
+              clip.posted_at ? new Date(clip.posted_at) : new Date(),
+              clip.views ?? 0,
+              clip.likes ?? 0,
+              clip.comments ?? 0,
+              clip.format ?? null,
+              clip.duration ?? null,
+              clip.music ?? null,
+              clip.rating ?? null,
+            ],
+          );
+        }
+        for (const metric of seedMetrics()) {
+          await client.query(
+            "insert into metrics (date, platform, views) values ($1, $2, $3)",
+            [metric.date, metric.platform, metric.views],
+          );
+        }
+        for (const cron of seedCrons()) {
+          await client.query(
+            `insert into crons (id, name, cron, label, last_run, next_run, status)
+             values ($1, $2, $3, $4, $5, $6, $7)`,
+            [
+              cron.id,
+              cron.name ?? cron.id,
+              cron.cron ?? "",
+              cron.label ?? "",
+              cron.last_run ? new Date(cron.last_run) : null,
+              cron.next_run ? new Date(cron.next_run) : null,
+              cron.status ?? "ok",
+            ],
+          );
+        }
+        for (const summary of seedSummaries()) {
+          await client.query("insert into summaries (date, text) values ($1, $2)", [
+            summary.date,
+            summary.text,
+          ]);
+        }
+        for (const message of seedMessages()) {
+          await client.query(
+            `insert into messages (thread_id, sender, text, status, created_at)
+             values ($1, $2, $3, $4, $5)`,
+            [message.thread_id, message.sender, message.text, message.status, new Date(message.created_at)],
+          );
+        }
+        for (const run of seedRuns()) {
+          await client.query(
+            `insert into job_runs (cron_id, status, output, ran_at) values ($1, $2, $3, $4)`,
+            [run.cron_id, run.status, run.output, new Date(run.ran_at)],
+          );
+        }
+        await client.query(
+          `insert into brand_stats (id, users, servers) values ('main', $1, $2)`,
+          [seedStats().users, seedStats().servers],
+        );
+        for (const [winner, loser] of [
+          ["clip_float_base", "clip_redstone_door"],
+          ["clip_float_base", "clip_rate_spawn"],
+          ["clip_redstone_door", "clip_rate_spawn"],
+          ["clip_pvp_duel", "clip_hide_players"],
+        ]) {
+          await client.query("insert into arena_votes (winner_id, loser_id) values ($1, $2)", [
+            winner,
+            loser,
+          ]);
+        }
+      }
+      await client.query("commit");
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const store: Store = {
+    async init() {
+      if (!initPromise) initPromise = doInit();
+      return initPromise;
+    },
+
+    async listClips() {
+      const result = await pool().query<DbClip>(`${CLIP_SELECT} order by c.posted_at desc`);
+      return result.rows.map(toClip);
+    },
+
+    async getClip(id) {
+      const result = await pool().query<DbClip>(`${CLIP_SELECT} where c.id = $1`, [id]);
+      const row = result.rows[0];
+      return row ? toClip(row) : null;
+    },
+
+    async rateClip(id, rating) {
+      const value = Math.min(5, Math.max(1, Math.round(rating)));
+      const updated = await pool().query("update clips set rating = $2, updated_at = now() where id = $1", [
+        id,
+        value,
+      ]);
+      if (updated.rowCount === 0) return null;
+      return store.getClip(id);
+    },
+
+    async recordVote(winnerId, loserId) {
+      if (winnerId === loserId) return false;
+      try {
+        await pool().query("insert into arena_votes (winner_id, loser_id) values ($1, $2)", [
+          winnerId,
+          loserId,
+        ]);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    async listMetrics() {
+      const result = await pool().query<DbMetric>(
+        "select to_char(date, 'YYYY-MM-DD') as date, platform, views from metrics order by date asc",
+      );
+      return result.rows.map((row) => ({
+        date: row.date,
+        platform: asPlatform(row.platform),
+        views: row.views,
+      }));
+    },
+
+    async listCrons() {
+      const result = await pool().query<DbCron>(
+        `select id, name, cron, label, last_run, next_run, status from crons
+         order by case when status = 'failed' then 0 when status = 'running' then 1 else 2 end,
+                  next_run asc nulls last, name asc`,
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        cron: row.cron,
+        label: row.label,
+        last_run: row.last_run ? row.last_run.toISOString() : null,
+        next_run: row.next_run ? row.next_run.toISOString() : null,
+        status: toCronStatus(row.status),
+      }));
+    },
+
+    async listRuns(limit) {
+      const result = await pool().query<DbRun>(
+        "select id, cron_id, status, output, ran_at from job_runs order by ran_at desc limit $1",
+        [Math.min(100, Math.max(1, limit))],
+      );
+      return result.rows.map(
+        (row): JobRun => ({
+          id: Number(row.id),
+          cron_id: row.cron_id,
+          status: row.status,
+          output: row.output,
+          ran_at: row.ran_at.toISOString(),
+        }),
+      );
+    },
+
+    async listSummaries() {
+      const result = await pool().query<{ date: string; text: string }>(
+        "select to_char(date, 'YYYY-MM-DD') as date, text from summaries order by date desc",
+      );
+      return result.rows.map((row): Summary => ({ date: row.date, text: row.text }));
+    },
+
+    async getStats() {
+      const result = await pool().query<DbStats>(
+        "select users, servers, updated_at from brand_stats where id = 'main'",
+      );
+      const row = result.rows[0];
+      if (!row) {
+        return { users: 0, servers: 0, updated_at: new Date().toISOString() };
+      }
+      return {
+        users: row.users,
+        servers: row.servers,
+        updated_at: row.updated_at.toISOString(),
+      };
+    },
+
+    async listMessages(afterId) {
+      const result = await pool().query<DbMessage>(
+        `select id, thread_id, sender, text, status, created_at from messages
+         where id > $1 order by id asc limit 200`,
+        [Math.max(0, afterId)],
+      );
+      return result.rows.map(toMessage);
+    },
+
+    async addMessage(input) {
+      const result = await pool().query<DbMessage>(
+        `insert into messages (thread_id, sender, text, status)
+         values ($1, $2, $3, $4)
+         returning id, thread_id, sender, text, status, created_at`,
+        [
+          input.threadId,
+          input.sender,
+          input.text,
+          input.status ?? (input.sender === "owner" ? "open" : "answered"),
+        ],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error("message insert returned no row");
+      return toMessage(row);
+    },
+
+    async ingest(body: IngestBody): Promise<IngestReport> {
+      const report: IngestReport = {
+        clips: { created: 0, updated: 0 },
+        metrics: { created: 0, updated: 0 },
+        crons: { created: 0, updated: 0 },
+        summary: null,
+        reply: null,
+        stats: false,
+      };
+
+      for (const clip of body.clips ?? []) {
+        const data: Record<string, SqlValue> = { id: clip.id };
+        if (clip.platform !== undefined) data.platform = clip.platform;
+        if (clip.url !== undefined) data.url = clip.url;
+        if (clip.thumbnail_url !== undefined) data.thumbnail_url = clip.thumbnail_url;
+        if (clip.hook !== undefined) data.hook = clip.hook;
+        if (clip.caption !== undefined) data.caption = clip.caption;
+        if (clip.posted_at !== undefined) data.posted_at = new Date(clip.posted_at);
+        if (clip.views !== undefined) data.views = clip.views;
+        if (clip.likes !== undefined) data.likes = clip.likes;
+        if (clip.comments !== undefined) data.comments = clip.comments;
+        if (clip.format !== undefined) data.format = clip.format;
+        if (clip.duration !== undefined) data.duration = clip.duration;
+        if (clip.music !== undefined) data.music = clip.music;
+        const change = await upsert("clips", ["id"], data);
+        report.clips[change] += 1;
+      }
+
+      for (const metric of body.metrics ?? []) {
+        const change = await upsert("metrics", ["date", "platform"], {
+          date: metric.date,
+          platform: metric.platform,
+          views: metric.views,
+        });
+        report.metrics[change] += 1;
+      }
+
+      for (const cron of body.crons ?? []) {
+        const data: Record<string, SqlValue> = { id: cron.id };
+        if (cron.name !== undefined) data.name = cron.name;
+        if (cron.cron !== undefined) data.cron = cron.cron;
+        if (cron.label !== undefined) data.label = cron.label;
+        if (cron.last_run !== undefined) data.last_run = cron.last_run ? new Date(cron.last_run) : null;
+        if (cron.next_run !== undefined) data.next_run = cron.next_run ? new Date(cron.next_run) : null;
+        if (cron.status !== undefined) data.status = cron.status;
+        const change = await upsert("crons", ["id"], data);
+        report.crons[change] += 1;
+      }
+
+      if (body.summary) {
+        const date = body.summary.date ?? new Date().toISOString().slice(0, 10);
+        report.summary = await upsert("summaries", ["date"], { date, text: body.summary.text });
+      }
+
+      if (body.reply) {
+        const message = await store.addMessage({
+          threadId: body.reply.thread_id ?? "main",
+          sender: "assistant",
+          text: body.reply.text,
+          status: "answered",
+        });
+        report.reply = { id: message.id };
+      }
+
+      if (body.stats) {
+        const users = body.stats.users ?? 0;
+        const servers = body.stats.servers ?? 0;
+        await pool().query(
+          `insert into brand_stats (id, users, servers) values ('main', $1, $2)
+           on conflict (id) do update set
+             users = case when $3 then excluded.users else brand_stats.users end,
+             servers = case when $4 then excluded.servers else brand_stats.servers end,
+             updated_at = now()`,
+          [users, servers, body.stats.users !== undefined, body.stats.servers !== undefined],
+        );
+        report.stats = true;
+      }
+
+      return report;
+    },
+  };
+
+  return store;
+}

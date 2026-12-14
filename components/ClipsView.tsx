@@ -1,0 +1,380 @@
+"use client";
+
+/* eslint-disable @next/next/no-img-element */
+
+import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import type { Clip, Platform } from "@/lib/types";
+import { PLATFORM_SHORT, PLATFORMS, PLATFORM_LABEL } from "@/lib/types";
+import { formatCompact, formatDuration, timeAgo } from "@/lib/format";
+import { winRate } from "@/lib/overview";
+import { EmptyState, Label, PageHeader, Pill } from "./ui";
+import { IconStar } from "./icons";
+
+type SortMode = "views" | "date";
+type Mode = "grid" | "arena";
+
+function Stars({
+  rating,
+  onRate,
+  size = 15,
+}: {
+  rating: number;
+  onRate?: (value: number) => void;
+  size?: number;
+}) {
+  return (
+    <div className="flex items-center gap-[3px]">
+      {[1, 2, 3, 4, 5].map((value) => (
+        <button
+          key={value}
+          type="button"
+          onClick={() => onRate?.(value)}
+          aria-label={`Rate ${value} of 5`}
+          aria-pressed={rating >= value}
+          className={`transition-colors ${rating >= value ? "text-lime" : "text-[#3a3a44] hover:text-muted"} ${
+            onRate ? "cursor-pointer" : "cursor-default"
+          }`}
+        >
+          <IconStar filled={rating >= value} size={size} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PlatformBadge({ platform }: { platform: Platform }) {
+  return (
+    <span className="rounded-full border border-line bg-ink px-2 py-[5px] text-[9px] uppercase tracking-[0.12em] text-soft">
+      {PLATFORM_SHORT[platform]}
+    </span>
+  );
+}
+
+function Thumb({ clip, className = "" }: { clip: Clip; className?: string }) {
+  return (
+    <div className={`relative aspect-[16/9] w-full overflow-hidden bg-[#0e0e12] ${className}`}>
+      {clip.thumbnail_url ? (
+        <img
+          src={clip.thumbnail_url}
+          alt=""
+          loading="lazy"
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <span className="label text-[10px]">No thumbnail</span>
+        </div>
+      )}
+      <div className="absolute left-3 top-3 flex gap-2">
+        <PlatformBadge platform={clip.platform} />
+      </div>
+      <div className="absolute right-3 top-3 rounded-full border border-line bg-ink px-2 py-[5px] text-[9px] uppercase tracking-[0.1em] text-muted tnum">
+        {formatDuration(clip.duration)}
+      </div>
+    </div>
+  );
+}
+
+export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
+  const [clips, setClips] = useState<Clip[]>(initialClips);
+  const [platform, setPlatform] = useState<"all" | Platform>("all");
+  const [sort, setSort] = useState<SortMode>("views");
+  const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<Mode>("grid");
+  const [error, setError] = useState<string | null>(null);
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const filtered = clips.filter((clip) => {
+      if (platform !== "all" && clip.platform !== platform) return false;
+      if (!needle) return true;
+      return clip.hook.toLowerCase().includes(needle) || (clip.format ?? "").toLowerCase().includes(needle);
+    });
+    return filtered.sort((a, b) =>
+      sort === "views"
+        ? b.views - a.views
+        : new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime(),
+    );
+  }, [clips, platform, sort, query]);
+
+  async function rate(id: string, value: number) {
+    const previous = clips.find((clip) => clip.id === id)?.rating ?? 0;
+    if (previous === value) return;
+    setClips((current) => current.map((clip) => (clip.id === id ? { ...clip, rating: value } : clip)));
+    try {
+      const response = await fetch(`/api/clips/${encodeURIComponent(id)}/rating`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rating: value }),
+      });
+      if (!response.ok) throw new Error("rating failed");
+    } catch {
+      setClips((current) =>
+        current.map((clip) => (clip.id === id ? { ...clip, rating: previous } : clip)),
+      );
+      setError("The rating did not save. Check the connection and try again.");
+    }
+  }
+
+  const filters: Array<{ key: "all" | Platform; label: string }> = [
+    { key: "all", label: "All" },
+    ...PLATFORMS.map((platformKey) => ({ key: platformKey, label: PLATFORM_LABEL[platformKey] })),
+  ];
+
+  return (
+    <div>
+      <PageHeader
+        title="Clips"
+        meta={`${clips.length} clips · all channels`}
+        action={
+          <button
+            type="button"
+            onClick={() => setMode(mode === "grid" ? "arena" : "grid")}
+            className={`rounded-full border px-4 py-2 text-[12px] transition-colors ${
+              mode === "arena"
+                ? "border-lime/50 bg-[#1a1d12] text-lime"
+                : "border-line text-soft hover:border-[#33333d]"
+            }`}
+          >
+            {mode === "arena" ? "Close arena" : "Open arena"}
+          </button>
+        }
+      />
+
+      {error ? (
+        <p className="mb-4 rounded-xl border border-[#ff8080]/30 px-3 py-2 text-[12px] text-[#ff8080]">
+          {error}
+        </p>
+      ) : null}
+
+      {mode === "arena" ? (
+        <Arena clips={clips} setClips={setClips} />
+      ) : (
+        <>
+          <div className="mb-5 flex flex-wrap items-center gap-2">
+            {filters.map((filter) => {
+              const active = platform === filter.key;
+              return (
+                <button
+                  key={filter.key}
+                  type="button"
+                  onClick={() => setPlatform(filter.key)}
+                  className={`rounded-full border px-3 py-[7px] text-[12px] transition-colors ${
+                    active
+                      ? "border-lime bg-lime text-ink"
+                      : "border-line text-muted hover:text-soft"
+                  }`}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
+            <div className="ml-auto flex items-center gap-2">
+              <span className="label hidden text-[9px] sm:inline">Sort</span>
+              {(["views", "date"] as SortMode[]).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => setSort(option)}
+                  className={`rounded-full border px-3 py-[7px] text-[12px] transition-colors ${
+                    sort === option
+                      ? "border-[#3a3a44] text-soft"
+                      : "border-line text-muted hover:text-soft"
+                  }`}
+                >
+                  {option === "views" ? "Views" : "Newest"}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search a hook word"
+            className="mb-5 w-full rounded-xl border border-line bg-panel px-4 py-3 text-[14px] text-[#f2f2f4] placeholder:text-muted/70 focus:border-lime/50 focus:outline-none"
+          />
+
+          {visible.length === 0 ? (
+            <EmptyState
+              title={clips.length === 0 ? "No clips yet" : "Nothing matches this filter"}
+              hint={
+                clips.length === 0
+                  ? "Send a clips array to /api/ingest. Each clip needs an id, platform and hook."
+                  : "Clear the search or pick another platform to see the rest of the clips."
+              }
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {visible.map((clip) => (
+                <article key={clip.id} className="panel overflow-hidden">
+                  <Thumb clip={clip} />
+                  <div className="p-4">
+                    <p className="line-clamp-2 min-h-[2.6em] text-[14px] leading-snug text-[#f2f2f4]">
+                      {clip.hook}
+                    </p>
+
+                    <div className="mt-3 flex items-baseline gap-2">
+                      <span className="tnum text-[20px] leading-none text-lime">
+                        {formatCompact(clip.views)}
+                      </span>
+                      <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
+                      <span className="tnum ml-auto text-[11px] text-muted">
+                        {formatCompact(clip.likes)} likes
+                      </span>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                      <span>{timeAgo(clip.posted_at)}</span>
+                      {clip.format ? <span>{clip.format}</span> : null}
+                      <span className="tnum">{clip.wins}W · {clip.losses}L</span>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
+                      <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
+                      <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
+                        {clip.rating > 0 ? `Rated ${clip.rating}` : "Rate"}
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Arena({
+  clips,
+  setClips,
+}: {
+  clips: Clip[];
+  setClips: Dispatch<SetStateAction<Clip[]>>;
+}) {
+  const [pair, setPair] = useState<[string, string] | null>(() =>
+    clips.length >= 2 ? [clips[0].id, clips[1].id] : null,
+  );
+  const [voting, setVoting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const left = clips.find((clip) => clip.id === pair?.[0]);
+  const right = clips.find((clip) => clip.id === pair?.[1]);
+
+  function pickPair(exclude?: [string, string]): [string, string] | null {
+    if (clips.length < 2) return null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const first = clips[Math.floor(Math.random() * clips.length)];
+      const second = clips[Math.floor(Math.random() * clips.length)];
+      if (!first || !second || first.id === second.id) continue;
+      if (exclude && first.id === exclude[0] && second.id === exclude[1]) continue;
+      return [first.id, second.id];
+    }
+    return [clips[0].id, clips[1].id];
+  }
+
+  async function vote(winner: Clip, loser: Clip) {
+    if (voting) return;
+    setVoting(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/arena/vote", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ winner_id: winner.id, loser_id: loser.id }),
+      });
+      if (!response.ok) throw new Error("vote failed");
+      const data = (await response.json()) as { winner: Clip; loser: Clip };
+      setClips((current) =>
+        current.map((clip) => {
+          if (clip.id === data.winner.id) return data.winner;
+          if (clip.id === data.loser.id) return data.loser;
+          return clip;
+        }),
+      );
+      setNotice(`Vote saved for ${winner.hook.slice(0, 42)}${winner.hook.length > 42 ? "…" : ""}`);
+      window.setTimeout(() => {
+        setPair(pickPair([winner.id, loser.id]));
+        setVoting(false);
+      }, 500);
+    } catch {
+      setNotice("The vote did not save. Try again.");
+      setVoting(false);
+    }
+  }
+
+  if (!left || !right) {
+    return (
+      <EmptyState
+        title="Arena needs two clips"
+        hint="Push at least two clips to /api/ingest, then come back to put them head to head."
+      />
+    );
+  }
+
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Label>Clip 1 vs Clip 2</Label>
+          <p className="mt-2 text-[13px] text-muted">
+            Tap the clip that deserves the better score. Every vote is saved.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setPair(pickPair(pair ?? undefined))}
+          className="rounded-full border border-line px-3 py-[7px] text-[12px] text-muted transition-colors hover:text-soft"
+        >
+          Skip pair
+        </button>
+      </div>
+
+      {notice ? <p className="mb-3 text-[12px] text-lime">{notice}</p> : null}
+
+      <div className="grid items-start gap-3 md:grid-cols-2 md:gap-6">
+        {[left, right].map((clip, index) => {
+          const opponent = index === 0 ? right : left;
+          return (
+            <button
+              key={clip.id}
+              type="button"
+              disabled={voting}
+              onClick={() => vote(clip, opponent)}
+              className="panel overflow-hidden text-left transition-colors hover:border-lime/40 disabled:opacity-60"
+            >
+              <Thumb clip={clip} />
+              <div className="p-4">
+                <p className="text-[15px] leading-snug text-[#f2f2f4]">{clip.hook}</p>
+                <div className="mt-3 flex items-end justify-between">
+                  <div>
+                    <div className="tnum text-[26px] leading-none text-lime">
+                      {formatCompact(clip.views)}
+                    </div>
+                    <div className="label mt-1 text-[9px]">views</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="tnum text-[13px] text-soft">{winRate(clip)}%</div>
+                    <div className="label mt-1 text-[9px]">
+                      {clip.wins}W · {clip.losses}L
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 flex items-center gap-3">
+        <Pill tone="muted">{PLATFORM_LABEL[left.platform]}</Pill>
+        <span className="label text-[9px]">vs</span>
+        <Pill tone="muted">{PLATFORM_LABEL[right.platform]}</Pill>
+        <span className="ml-auto text-[11px] text-muted">Win rate updates after each tap</span>
+      </div>
+    </div>
+  );
+}

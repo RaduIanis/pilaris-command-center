@@ -1,0 +1,107 @@
+const compact = new Intl.NumberFormat("en", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+export function formatCompact(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  return compact.format(Math.round(value)).toLowerCase();
+}
+
+export function formatNumber(value: number): string {
+  return new Intl.NumberFormat("en").format(Math.round(value));
+}
+
+export function formatDelta(today: number, yesterday: number): {
+  text: string;
+  direction: "up" | "down" | "flat";
+} {
+  if (yesterday <= 0) {
+    return { text: today > 0 ? "new" : "0%", direction: today > 0 ? "up" : "flat" };
+  }
+  const change = ((today - yesterday) / yesterday) * 100;
+  const rounded = Math.abs(change) < 0.05 ? 0 : change;
+  const direction = rounded > 0 ? "up" : rounded < 0 ? "down" : "flat";
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "-" : "";
+  return { text: `${sign}${Math.abs(rounded).toFixed(1)}%`, direction };
+}
+
+export function timeAgo(iso: string | null, now = Date.now()): string {
+  if (!iso) return "never";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "unknown";
+  const diff = Math.max(0, now - then);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const weeks = Math.floor(days / 7);
+  return `${weeks}w ago`;
+}
+
+export function timeUntil(iso: string | null, now = Date.now()): string {
+  if (!iso) return "not scheduled";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "unknown";
+  const diff = then - now;
+  if (diff <= 0) return "due now";
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 60) return `in ${Math.max(1, minutes)}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `in ${hours}h`;
+  return `in ${Math.floor(hours / 24)}d`;
+}
+
+const dateFmt = new Intl.DateTimeFormat("en-GB", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  timeZone: "Europe/Bucharest",
+});
+
+const shortDateFmt = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  timeZone: "Europe/Bucharest",
+});
+
+const clockFmt = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+  timeZone: "Europe/Bucharest",
+});
+
+export function longDate(iso: string): string {
+  return dateFmt.format(new Date(iso));
+}
+
+export function shortDate(iso: string): string {
+  return shortDateFmt.format(new Date(iso));
+}
+
+export function clockTime(iso: string): string {
+  return clockFmt.format(new Date(iso));
+}
+
+export function isoDay(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export function dayOffset(days: number, from = new Date()): string {
+  const date = new Date(from);
+  date.setUTCDate(date.getUTCDate() + days);
+  return isoDay(date);
+}
+
+export function todayIso(): string {
+  return isoDay(new Date());
+}
+
+export function formatDuration(seconds: number | null): string {
+  if (seconds === null) return "--";
+  return `0:${String(Math.round(seconds)).padStart(2, "0")}`;
+}

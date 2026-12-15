@@ -9,6 +9,7 @@ import type {
   Metric,
   Platform,
   Summary,
+  Task,
 } from "./types";
 
 export type ChangeCount = { created: number; updated: number };
@@ -24,14 +25,15 @@ export type IngestReport = {
   stats: boolean;
 };
 
-export type NewMessage = {
-  threadId: string;
-  sender: "owner" | "assistant";
-  text: string;
-  status?: string;
-};
-
 export type AccountStatsMap = Record<Platform, AccountStats | null>;
+
+export type ReplyResult =
+  | { ok: true; reply: ChatMessage | null; already: boolean }
+  | { ok: false; reason: "not_found" };
+
+export type TaskResult =
+  | { ok: true; task: Task; already: boolean }
+  | { ok: false; reason: "not_found" };
 
 export interface Store {
   init(): Promise<void>;
@@ -45,8 +47,21 @@ export interface Store {
   listSummaries(): Promise<Summary[]>;
   getStats(): Promise<BrandStats>;
   getAccountStats(): Promise<AccountStatsMap>;
-  listMessages(afterId: number): Promise<ChatMessage[]>;
-  addMessage(input: NewMessage): Promise<ChatMessage>;
+  /** All chat messages newer than afterId, oldest first. */
+  listChat(afterId: number): Promise<ChatMessage[]>;
+  /** Owner message with status pending. */
+  addOwnerMessage(body: string): Promise<ChatMessage>;
+  /** Buffy reply that is not tied to a specific owner message (ingest `reply`). Attaches to the oldest pending owner message when there is one. */
+  addBuffyMessage(body: string): Promise<ChatMessage>;
+  /** Answers one owner message. Idempotent: a second call returns the first reply and creates nothing. */
+  replyToChat(messageId: number, body: string): Promise<ReplyResult>;
+  /** Owner messages that still wait for an answer, oldest first. */
+  listPendingChat(): Promise<ChatMessage[]>;
+  listTasks(limit: number): Promise<Task[]>;
+  addTask(body: string): Promise<Task>;
+  listPendingTasks(): Promise<Task[]>;
+  /** Marks a task done. Idempotent: the first result is kept. */
+  completeTask(id: number, result: string | null): Promise<TaskResult>;
   ingest(body: IngestBody): Promise<IngestReport>;
 }
 

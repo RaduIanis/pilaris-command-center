@@ -1,3 +1,4 @@
+import { secondsAgo } from "./format";
 import { type Platform } from "./types";
 
 /**
@@ -20,8 +21,17 @@ export const LIVE_FEED_URL = "https://stats.sneaky.cv/live.json";
 /** How often the client polls /api/live while the tab is visible. */
 export const POLL_INTERVAL_MS = 15_000;
 
-/** Live fetch timeout on the server, in milliseconds. */
-export const LIVE_FETCH_TIMEOUT_MS = 5_000;
+/** Live fetch timeout on the server, in milliseconds, per attempt. */
+export const LIVE_FETCH_TIMEOUT_MS = 10_000;
+
+/** Upstream attempts per /api/live request: the first try plus one retry. */
+export const LIVE_FETCH_MAX_ATTEMPTS = 2;
+
+/** Consecutive failed polls before the badge may say "reconnecting". */
+export const LIVE_RECONNECT_THRESHOLD = 3;
+
+/** Quick retry after the first failed poll, in milliseconds. */
+export const LIVE_FIRST_FAILURE_RETRY_MS = 1_500;
 
 export type LiveIgItem = {
   code: string | null;
@@ -244,4 +254,126 @@ export function liveUpdatedAt(feed: LiveFeed | null, platform?: Platform): strin
 export function backoffDelayMs(failures: number): number {
   if (!Number.isFinite(failures) || failures <= 0) return POLL_INTERVAL_MS;
   return Math.min(5_000 * 2 ** (Math.floor(failures) - 1), 60_000);
+}
+
+/**
+ * Delay before the next poll after `failures` consecutive failed polls.
+ * The first failure retries once quickly (1.5s) so a single cold-serverless
+ * hiccup never reaches the badge; from the second failure on, the normal
+ * exponential backoff applies (10s, 20s, 40s, capped at 60s).
+ */
+export function nextPollDelayMs(failures: number): number {
+  if (!Number.isFinite(failures) || failures <= 0) return POLL_INTERVAL_MS;
+  if (Math.floor(failures) === 1) return LIVE_FIRST_FAILURE_RETRY_MS;
+  return backoffDelayMs(failures);
+}
+
+export type LivePollStatus = "loading" | "live" | "paused" | "reconnecting";
+
+/**
+ * Poll bookkeeping shared by the client hook. `lastFetchedAt` is set only by
+ * a successful poll and is never moved by a failure, so the "updated Ns ago"
+ * age always counts from the last success and keeps growing through outages.
+ */
+export type LivePollState = {
+  failures: number;
+  lastFetchedAt: number | null;
+  hasFeed: boolean;
+};
+
+export function livePollStateAfterSuccess(nowMs: number): LivePollState {
+  return { failures: 0, lastFetchedAt: nowMs, hasFeed: true };
+}
+
+export function livePollStateAfterFailure(state: LivePollState): LivePollState {
+  return { failures: state.failures + 1, lastFetchedAt: state.lastFetchedAt, hasFeed: state.hasFeed };
+}
+
+/**
+ * Badge status from the poll state. One or two consecutive failures keep the
+ * previous "live" (or still-"loading") state; only
+ * LIVE_RECONNECT_THRESHOLD failures in a row show "reconnecting".
+ */
+export function liveStatusFor(state: {
+  failures: number;
+  hasFeed: boolean;
+  hidden?: boolean;
+}): LivePollStatus {
+  if (state.hidden) return "paused";
+  if (state.failures >= LIVE_RECONNECT_THRESHOLD) return "reconnecting";
+  if (state.hasFeed) return "live";
+  return "loading";
+}
+
+/**
+ * Header badge text. The age always comes from `lastFetchedAt` (the last
+ * successful fetch), never from the feed payload and never reset by a
+ * failed poll, so "reconnecting" keeps showing how stale the numbers are.
+ */
+export function liveBadgeLabel(status: LivePollStatus, lastFetchedAt: number | null, nowMs: number): string {
+  const age =
+    lastFetchedAt !== null && Number.isFinite(lastFetchedAt) ? secondsAgo(lastFetchedAt, nowMs) : null;
+  if (status === "live") return age ? `live · updated ${age}` : "live";
+  if (status === "reconnecting") return age ? `reconnecting · updated ${age}` : "reconnecting";
+  if (status === "paused") return "live paused";
+  return "live · connecting";
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name: unknown }).name === "AbortError"
+  );
+}
+
+export type LiveFetchResult =
+  | { ok: true; payload: unknown }
+  | { ok: false; error: string; timedOut: boolean };
+
+/**
+ * Fetches the upstream live payload with a per-attempt timeout. A timeout or
+ * network error is retried once (LIVE_FETCH_MAX_ATTEMPTS total tries, each
+ * with a fresh controller) before failing; a non-200 or invalid JSON answer
+ * fails at once without a retry. Never throws.
+ */
+export async function fetchLiveFeedPayload(
+  url: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs: number = LIVE_FETCH_TIMEOUT_MS,
+): Promise<LiveFetchResult> {
+  for (let attempt = 1; attempt <= LIVE_FETCH_MAX_ATTEMPTS; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const upstream = await fetchFn(url, {
+        cache: "no-store",
+        signal: controller.signal,
+        headers: { accept: "application/json" },
+      });
+      if (!upstream.ok) {
+        return { ok: false, error: `live source returned ${upstream.status}`, timedOut: false };
+      }
+      try {
+        const payload: unknown = await upstream.json();
+        return { ok: true, payload };
+      } catch {
+        return { ok: false, error: "live source returned invalid JSON", timedOut: false };
+      }
+    } catch (error) {
+      const timedOut = isAbortError(error);
+      if (attempt >= LIVE_FETCH_MAX_ATTEMPTS) {
+        return {
+          ok: false,
+          error: timedOut ? "live source timed out" : "live source unavailable",
+          timedOut,
+        };
+      }
+      // Timeout or network error on the first attempt: retry once.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, error: "live source unavailable", timedOut: false };
 }

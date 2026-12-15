@@ -120,7 +120,7 @@ export function createMemoryStore(): Store {
   let crons: CronJob[] = [];
   let runs: JobRun[] = [];
   let summaries: Summary[] = [];
-  let stats: BrandStats = { users: 0, servers: 0, updated_at: new Date().toISOString() };
+  let stats: BrandStats = { users: null, servers: null, updated_at: new Date().toISOString() };
   let chat: ChatMessage[] = [];
   let chatId = 1;
   let tasks: Task[] = [];

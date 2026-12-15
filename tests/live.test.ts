@@ -1,9 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
   backoffDelayMs,
+  fetchLiveFeedPayload,
+  LIVE_FETCH_MAX_ATTEMPTS,
+  LIVE_FETCH_TIMEOUT_MS,
+  LIVE_FIRST_FAILURE_RETRY_MS,
+  LIVE_RECONNECT_THRESHOLD,
+  liveBadgeLabel,
   liveInstagramAccount,
   livePlatformSums,
+  livePollStateAfterFailure,
+  livePollStateAfterSuccess,
+  liveStatusFor,
   liveUpdatedAt,
+  nextPollDelayMs,
   parseLiveFeed,
   POLL_INTERVAL_MS,
   type LiveFeed,
@@ -250,6 +260,177 @@ describe("live merge precedence", () => {
     const tiktok = merged.find((c) => c.platform === "tiktok");
     expect(tiktok?.views).toBe(300); // live sum replaces the saved 320 on the overview only
     expect(overview.channels.find((c) => c.platform === "tiktok")?.views).toBe(320); // history intact
+  });
+});
+
+describe("live fetch retry (server)", () => {
+  const url = "https://example.invalid/live.json";
+
+  function abortError(): Error {
+    const error = new Error("aborted");
+    error.name = "AbortError";
+    return error;
+  }
+
+  function fakeFetch(steps: Array<() => Promise<unknown>>): { fetchFn: typeof fetch; calls: () => number } {
+    let calls = 0;
+    const fetchFn = (async () => {
+      const step = steps[Math.min(calls, steps.length - 1)];
+      calls += 1;
+      return step();
+    }) as unknown as typeof fetch;
+    return { fetchFn, calls: () => calls };
+  }
+
+  const okResponse = (payload: unknown) =>
+    Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+
+  it("uses a 10s timeout and at most 2 attempts", () => {
+    expect(LIVE_FETCH_TIMEOUT_MS).toBe(10_000);
+    expect(LIVE_FETCH_MAX_ATTEMPTS).toBe(2);
+  });
+
+  it("returns the payload on the first success without retrying", async () => {
+    const { fetchFn, calls } = fakeFetch([() => okResponse({ updated_at: "x" })]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result).toEqual({ ok: true, payload: { updated_at: "x" } });
+    expect(calls()).toBe(1);
+  });
+
+  it("retries once after a timeout and then succeeds", async () => {
+    const { fetchFn, calls } = fakeFetch([
+      () => Promise.reject(abortError()),
+      () => okResponse({ updated_at: "y" }),
+    ]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result).toEqual({ ok: true, payload: { updated_at: "y" } });
+    expect(calls()).toBe(2);
+  });
+
+  it("retries once after a network error and then succeeds", async () => {
+    const { fetchFn, calls } = fakeFetch([
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => okResponse({ updated_at: "z" }),
+    ]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result.ok).toBe(true);
+    expect(calls()).toBe(2);
+  });
+
+  it("fails cleanly after two timeouts, without a third attempt", async () => {
+    const { fetchFn, calls } = fakeFetch([() => Promise.reject(abortError())]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result).toEqual({ ok: false, error: "live source timed out", timedOut: true });
+    expect(calls()).toBe(2);
+  });
+
+  it("fails cleanly after two network errors", async () => {
+    const { fetchFn, calls } = fakeFetch([() => Promise.reject(new TypeError("fetch failed"))]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result).toEqual({ ok: false, error: "live source unavailable", timedOut: false });
+    expect(calls()).toBe(2);
+  });
+
+  it("does not retry a non-200 upstream answer", async () => {
+    const { fetchFn, calls } = fakeFetch([
+      () => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) }),
+    ]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result).toEqual({ ok: false, error: "live source returned 503", timedOut: false });
+    expect(calls()).toBe(1);
+  });
+
+  it("does not retry invalid JSON", async () => {
+    const { fetchFn, calls } = fakeFetch([
+      () =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.reject(new SyntaxError("bad json")),
+        }),
+    ]);
+    const result = await fetchLiveFeedPayload(url, fetchFn, 1_000);
+    expect(result).toEqual({ ok: false, error: "live source returned invalid JSON", timedOut: false });
+    expect(calls()).toBe(1);
+  });
+});
+
+describe("live poll status threshold and recovery", () => {
+  const t0 = 1_800_000_000_000;
+
+  it("needs 3 consecutive failures before showing reconnecting", () => {
+    expect(LIVE_RECONNECT_THRESHOLD).toBe(3);
+    expect(liveStatusFor({ failures: 0, hasFeed: true })).toBe("live");
+    expect(liveStatusFor({ failures: 1, hasFeed: true })).toBe("live");
+    expect(liveStatusFor({ failures: 2, hasFeed: true })).toBe("live");
+    expect(liveStatusFor({ failures: 3, hasFeed: true })).toBe("reconnecting");
+    expect(liveStatusFor({ failures: 9, hasFeed: true })).toBe("reconnecting");
+  });
+
+  it("stays loading (not reconnecting) below the threshold before the first success", () => {
+    expect(liveStatusFor({ failures: 0, hasFeed: false })).toBe("loading");
+    expect(liveStatusFor({ failures: 1, hasFeed: false })).toBe("loading");
+    expect(liveStatusFor({ failures: 2, hasFeed: false })).toBe("loading");
+    expect(liveStatusFor({ failures: 3, hasFeed: false })).toBe("reconnecting");
+  });
+
+  it("hidden tabs are paused regardless of the failure count", () => {
+    expect(liveStatusFor({ failures: 0, hasFeed: true, hidden: true })).toBe("paused");
+    expect(liveStatusFor({ failures: 5, hasFeed: true, hidden: true })).toBe("paused");
+  });
+
+  it("a success resets the failure counter and the status goes straight back to live", () => {
+    let state = livePollStateAfterSuccess(t0);
+    state = livePollStateAfterFailure(state);
+    state = livePollStateAfterFailure(state);
+    state = livePollStateAfterFailure(state);
+    expect(state.failures).toBe(3);
+    expect(liveStatusFor(state)).toBe("reconnecting");
+
+    const recovered = livePollStateAfterSuccess(t0 + 45_000);
+    expect(recovered.failures).toBe(0);
+    expect(liveStatusFor(recovered)).toBe("live");
+    expect(liveBadgeLabel("live", recovered.lastFetchedAt, t0 + 47_000)).toBe("live · updated 2s ago");
+  });
+
+  it("ages the badge from the last success, never resetting on failures", () => {
+    let state = livePollStateAfterSuccess(t0);
+    state = livePollStateAfterFailure(state);
+    expect(state.lastFetchedAt).toBe(t0);
+    state = livePollStateAfterFailure(state);
+    state = livePollStateAfterFailure(state);
+
+    // 11s after the last success the badge still counts from that success.
+    expect(liveBadgeLabel(liveStatusFor(state), state.lastFetchedAt, t0 + 11_000)).toBe(
+      "reconnecting · updated 11s ago",
+    );
+    // And it keeps growing while polls keep failing — never back to 0s.
+    expect(liveBadgeLabel("reconnecting", state.lastFetchedAt, t0 + 62_000)).toBe(
+      "reconnecting · updated 1m ago",
+    );
+    expect(liveBadgeLabel("live", state.lastFetchedAt, t0 + 4_000)).toBe("live · updated 4s ago");
+  });
+
+  it("falls back to plain labels before any successful fetch", () => {
+    expect(liveBadgeLabel("loading", null, t0)).toBe("live · connecting");
+    expect(liveBadgeLabel("live", null, t0)).toBe("live");
+    expect(liveBadgeLabel("reconnecting", null, t0)).toBe("reconnecting");
+    expect(liveBadgeLabel("paused", t0, t0 + 5_000)).toBe("live paused");
+  });
+});
+
+describe("nextPollDelayMs", () => {
+  it("retries the first failure once after ~1.5s", () => {
+    expect(LIVE_FIRST_FAILURE_RETRY_MS).toBe(1_500);
+    expect(nextPollDelayMs(1)).toBe(1_500);
+  });
+
+  it("uses the normal cadence with no failures, then exponential backoff", () => {
+    expect(nextPollDelayMs(0)).toBe(15_000);
+    expect(nextPollDelayMs(2)).toBe(10_000);
+    expect(nextPollDelayMs(3)).toBe(20_000);
+    expect(nextPollDelayMs(4)).toBe(40_000);
+    expect(nextPollDelayMs(8)).toBe(60_000);
   });
 });
 

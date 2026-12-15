@@ -195,9 +195,10 @@ export type Task = {
   done_at: string | null;
 };
 
+/** Brand totals. Null means no data yet (never shown as a fake 0). */
 export type BrandStats = {
-  users: number;
-  servers: number;
+  users: number | null;
+  servers: number | null;
   updated_at: string;
 };
 

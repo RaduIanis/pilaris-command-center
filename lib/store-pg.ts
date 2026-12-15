@@ -461,7 +461,7 @@ export function createPgStore(): Store {
       );
       const row = result.rows[0];
       if (!row) {
-        return { users: 0, servers: 0, updated_at: new Date().toISOString() };
+        return { users: null, servers: null, updated_at: new Date().toISOString() };
       }
       return {
         users: row.users,

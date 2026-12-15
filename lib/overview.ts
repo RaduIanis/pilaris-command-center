@@ -39,7 +39,7 @@ export type Overview = {
   bestHook: string | null;
   summaries: Summary[];
   jobs: { scheduled: number; running: number; failed: number; hasRunData: boolean };
-  stats: { users: number; servers: number };
+  stats: { users: number | null; servers: number | null };
 };
 
 type Sums = Partial<Record<keyof PlatformMetric, number | null>>;

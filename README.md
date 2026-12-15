@@ -123,9 +123,9 @@ The clip card shows the image in a 16:9 frame with `object-cover`, so the centre
 
 ## Live data
 
-`GET /api/live` (session cookie) proxies `https://stats.sneaky.cv/live.json` (override with `LIVE_FEED_URL`), fetched fresh on every request with a 5 second timeout and `Cache-Control: no-store` on both sides. On success it returns `{ "ok": true, "feed": { ... }, "fetched_at": "..." }` where `feed` is the parsed upstream payload — every field optional, numbers as integers, missing values as `null`. When the source is unreachable, times out, returns non-200, or sends invalid JSON, it returns `502` with `{ "ok": false, "error": "..." }` (nothing stale is served). Without a session cookie it returns `401`.
+`GET /api/live` (session cookie) proxies `https://stats.sneaky.cv/live.json` (override with `LIVE_FEED_URL`), fetched fresh on every request with a 10 second timeout per attempt and `Cache-Control: no-store` on both sides. A timeout or network error is retried once (fresh connection, another 10s) before failing, so a slow cold start — which can exceed 5s — does not surface as a 502 flicker; a non-200 or invalid JSON answer fails at once. On success it returns `{ "ok": true, "feed": { ... }, "fetched_at": "..." }` where `feed` is the parsed upstream payload — every field optional, numbers as integers, missing values as `null`. When the source is unreachable, times out twice, returns non-200, or sends invalid JSON, it returns `502` with `{ "ok": false, "error": "..." }` (nothing stale is served). Without a session cookie it returns `401`.
 
-The overview polls `/api/live` every 15 seconds (pausing while the tab is hidden, resuming immediately when it becomes visible again, and backing off exponentially — 5s, 10s, 20s, 40s, capped at 60s — after failures). A small indicator in the page header shows `live · updated 4s ago` ticking each second, `live paused` while hidden, or `reconnecting` while polls fail. Numbers show a skeleton until the first poll settles.
+The overview polls `/api/live` every 15 seconds (pausing while the tab is hidden, resuming immediately when it becomes visible again). After a failed poll it retries once after ~1.5s, then backs off exponentially — 10s, 20s, 40s, capped at 60s. The last good feed is always kept on screen: one or two failures keep the `live` badge, and only 3 consecutive failures switch it to `reconnecting · updated Ns ago`. The age always counts from the last successful fetch, never from a failed poll, and the badge has a fixed minimum width so the header does not jump when the text changes. A success returns the badge to `live · updated Ns ago` immediately. Numbers show a skeleton until the first poll settles.
 
 Merge precedence on the overview (live over saved, per field; saved rows are history and never rewritten):
 
@@ -308,7 +308,7 @@ The full SQL lives in `lib/schema.ts`.
 npm test   # vitest run, no network, no database
 ```
 
-The suite covers period bucketing and aggregation (day/week/month boundaries in Europe/Bucharest, views/likes/comments/average/best clip), funnel validation and conversion math (including divide-by-zero → "no data"), live feed parsing and merge precedence, the count-direction/easing helpers, and memory-store regressions for ingest, chat replies and the task queue.
+The suite covers period bucketing and aggregation (day/week/month boundaries in Europe/Bucharest, views/likes/comments/average/best clip), funnel validation and conversion math (including divide-by-zero → "no data"), live feed parsing and merge precedence, the live upstream retry (one retry after a timeout/network error, none on non-200/invalid JSON) and the client poll threshold/backoff/age logic (1 failure keeps "live", 3 show "reconnecting", success resets, age counts from the last success), the count-direction/easing helpers, and memory-store regressions for ingest, chat replies and the task queue.
 
 ## Local run
 

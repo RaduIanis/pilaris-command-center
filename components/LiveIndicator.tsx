@@ -1,22 +1,24 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { secondsAgo } from "@/lib/format";
+import { liveBadgeLabel } from "@/lib/live";
 import type { LiveStatus } from "@/lib/useLiveFeed";
 
 /**
  * Small discrete live status: a dot plus "live · updated 4s ago", ticking
- * every second. Shows "live paused" while the tab is hidden and
- * "reconnecting" while polls fail and back off.
+ * every second. The age is always computed from the last successful fetch
+ * (`lastFetchedAt`), so a failed poll never resets it to 0. Shows
+ * "live paused" while the tab is hidden and, only after 3 consecutive
+ * failed polls, "reconnecting · updated Ns ago" with the last numbers kept.
+ * The fixed min-width reserves space for the longest label so the header
+ * does not jump when the text changes.
  */
 export function LiveIndicator({
   status,
-  updatedAt,
   lastFetchedAt,
 }: {
   status: LiveStatus;
-  /** Feed-level updated_at (ISO), when a fetch has succeeded. */
-  updatedAt: string | null;
+  /** Epoch ms of the last successful fetch, or null before the first one. */
   lastFetchedAt: number | null;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -26,29 +28,20 @@ export function LiveIndicator({
     return () => window.clearInterval(timer);
   }, []);
 
-  const updatedMs = updatedAt ? new Date(updatedAt).getTime() : lastFetchedAt;
-
-  let text: string;
-  let dotClass: string;
-  if (status === "live") {
-    text = updatedMs !== null && Number.isFinite(updatedMs)
-      ? `live · updated ${secondsAgo(updatedMs, now)}`
-      : "live";
-    dotClass = "bg-lime";
-  } else if (status === "paused") {
-    text = "live paused";
-    dotClass = "bg-muted";
-  } else if (status === "reconnecting") {
-    text = "reconnecting";
-    dotClass = "bg-[#ff8080]";
-  } else {
-    text = "live · connecting";
-    dotClass = "bg-muted";
-  }
+  const text = liveBadgeLabel(status, lastFetchedAt, now);
+  const dotClass =
+    status === "live"
+      ? "bg-lime"
+      : status === "reconnecting"
+        ? "bg-[#ff8080]"
+        : "bg-muted";
 
   return (
-    <span className="inline-flex items-center gap-2 text-[11px] text-muted" role="status">
-      <span className={`h-[7px] w-[7px] rounded-full ${dotClass}`} aria-hidden="true" />
+    <span
+      className="inline-flex min-w-[13rem] shrink-0 items-center gap-2 whitespace-nowrap text-[11px] text-muted"
+      role="status"
+    >
+      <span className={`h-[7px] w-[7px] shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
       <span className="tnum">{text}</span>
     </span>
   );

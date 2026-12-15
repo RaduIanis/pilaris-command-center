@@ -29,6 +29,11 @@ const METRIC_COLS = [
   { key: "saves", label: "SAVES" },
 ] as const;
 
+/** True when at least one channel reported views; otherwise the total is "no data", never a fake 0. */
+function hasKnownViews(clip: Clip): boolean {
+  return PLATFORMS.some((channel) => clip.stats[channel].views !== null);
+}
+
 function channelSummary(clip: Clip): string {
   const parts = PLATFORMS.flatMap((channel) => {
     const value = clip.stats[channel].views;
@@ -237,7 +242,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                       <div className="mt-3 flex items-end justify-between gap-3">
                         <div className="flex items-baseline gap-2">
                           <span className="tnum text-[20px] leading-none text-lime">
-                            {clip.views > 0 ? formatCompact(clip.views) : "—"}
+                            {hasKnownViews(clip) ? (
+                              formatCompact(clip.views)
+                            ) : (
+                              <span className="text-[13px] text-muted">no data</span>
+                            )}
                           </span>
                           <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
                             total views
@@ -433,7 +442,11 @@ function Arena({
                 <div className="mt-3 flex items-end justify-between">
                   <div>
                     <div className="tnum text-[26px] leading-none text-lime">
-                      {formatCompact(clip.views)}
+                      {hasKnownViews(clip) ? (
+                        formatCompact(clip.views)
+                      ) : (
+                        <span className="text-[16px] text-muted">no data</span>
+                      )}
                     </div>
                     <div className="label mt-1 text-[9px]">views</div>
                   </div>

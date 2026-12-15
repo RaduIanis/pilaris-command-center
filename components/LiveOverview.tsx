@@ -61,7 +61,7 @@ export type LiveOverviewProps = {
   summaries: Summary[];
   lastRun: JobRun | null;
   jobs: { scheduled: number; running: number; failed: number; hasRunData: boolean };
-  stats: { users: number; servers: number };
+  stats: { users: number | null; servers: number | null };
   tasks: Task[];
   funnel: FunnelSnapshot[];
   periods: Record<"day" | "week" | "month", PeriodBucket[]>;
@@ -99,7 +99,7 @@ export function LiveOverview({
         title="Overview"
         meta={longDate(new Date().toISOString())}
         action={
-          <LiveIndicator status={status} updatedAt={feed?.updated_at ?? null} lastFetchedAt={lastFetchedAt} />
+          <LiveIndicator status={status} lastFetchedAt={lastFetchedAt} />
         }
       />
 
@@ -259,8 +259,28 @@ export function LiveOverview({
           value={jobs.hasRunData ? String(jobs.failed) : "—"}
           note={jobs.hasRunData ? "need a look" : "no run data yet"}
         />
-        <StatusCell label="Pilaris users" value={<CountUp value={stats.users} />} note="hosted players" />
-        <StatusCell label="Servers" value={String(stats.servers)} note="live worlds" />
+        <StatusCell
+          label="Pilaris users"
+          value={
+            stats.users === null ? (
+              <span className="text-[16px] text-muted">no data</span>
+            ) : (
+              <CountUp value={stats.users} />
+            )
+          }
+          note={stats.users === null ? "no data yet" : "hosted players"}
+        />
+        <StatusCell
+          label="Servers"
+          value={
+            stats.servers === null ? (
+              <span className="text-[16px] text-muted">no data</span>
+            ) : (
+              String(stats.servers)
+            )
+          }
+          note={stats.servers === null ? "no data yet" : "live worlds"}
+        />
       </section>
 
       <section className="mt-8">

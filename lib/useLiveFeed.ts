@@ -1,9 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { backoffDelayMs, POLL_INTERVAL_MS, type LiveFeed } from "./live";
+import {
+  LIVE_RECONNECT_THRESHOLD,
+  livePollStateAfterFailure,
+  livePollStateAfterSuccess,
+  liveStatusFor,
+  nextPollDelayMs,
+  POLL_INTERVAL_MS,
+  type LiveFeed,
+  type LivePollState,
+  type LivePollStatus,
+} from "./live";
 
-export type LiveStatus = "loading" | "live" | "paused" | "reconnecting";
+export type LiveStatus = LivePollStatus;
 
 export type LiveFeedState = {
   feed: LiveFeed | null;
@@ -19,27 +29,50 @@ function isLiveFeed(value: unknown): value is LiveFeed {
 }
 
 /**
- * Polls /api/live on mount and then every `intervalMs` (15s by default) with
- * setInterval. Polling pauses while the tab is hidden and resumes (with an
- * immediate fetch) when it becomes visible again. Failures switch the status
- * to "reconnecting" and back off exponentially; ticks are skipped until the
- * backoff window has passed. The last good feed is kept through failures.
+ * Polls /api/live on mount and then every `intervalMs` (15s by default).
+ * Polling pauses while the tab is hidden and resumes (with an immediate
+ * fetch) when it becomes visible again.
+ *
+ * Failure hardening: the last good feed and its `lastFetchedAt` are never
+ * cleared by a failed poll, so the numbers and their age stay on screen. The
+ * first failure retries once after ~1.5s and the status stays "live"; only
+ * LIVE_RECONNECT_THRESHOLD (3) consecutive failures switch it to
+ * "reconnecting". A success resets the failure count at once. Scheduling is
+ * a timeout chain (not a bare interval) so the quick retry can fire at 1.5s;
+ * later failures back off exponentially via nextPollDelayMs.
  */
 export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedState {
   const [feed, setFeed] = useState<LiveFeed | null>(null);
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null);
   const [failures, setFailures] = useState(0);
   const [hidden, setHidden] = useState(false);
-  const failuresRef = useRef(0);
-  const nextRetryAtRef = useRef(0);
+  const pollStateRef = useRef<LivePollState>({ failures: 0, lastFetchedAt: null, hasFeed: false });
 
   useEffect(() => {
     let cancelled = false;
     let controller: AbortController | null = null;
+    let timer: number | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const schedule = (delayMs: number) => {
+      clearTimer();
+      timer = window.setTimeout(() => {
+        timer = null;
+        void poll();
+      }, delayMs);
+    };
 
     const poll = async () => {
+      clearTimer();
       if (document.visibilityState === "hidden") {
         setHidden(true);
+        schedule(intervalMs);
         return;
       }
       setHidden(false);
@@ -52,7 +85,7 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
           signal: current.signal,
         });
         const data: unknown = await response.json().catch(() => null);
-        if (cancelled) return;
+        if (cancelled || current.signal.aborted) return;
         const nextFeed =
           typeof data === "object" && data !== null && "feed" in data
             ? (data as { feed: unknown }).feed
@@ -63,16 +96,19 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
           data !== null &&
           (data as { ok: unknown }).ok === true;
         if (!ok || !isLiveFeed(nextFeed)) throw new Error("live fetch failed");
-        failuresRef.current = 0;
-        nextRetryAtRef.current = 0;
-        setFailures(0);
+        pollStateRef.current = livePollStateAfterSuccess(Date.now());
+        setFailures(pollStateRef.current.failures);
         setFeed(nextFeed);
-        setLastFetchedAt(Date.now());
+        setLastFetchedAt(pollStateRef.current.lastFetchedAt);
+        schedule(intervalMs);
       } catch {
-        if (cancelled) return;
-        failuresRef.current += 1;
-        nextRetryAtRef.current = Date.now() + backoffDelayMs(failuresRef.current);
-        setFailures(failuresRef.current);
+        if (cancelled || current.signal.aborted) return;
+        // Keep the last good feed and lastFetchedAt untouched: only the
+        // failure counter moves, so the age keeps counting from the last
+        // success and the numbers never blank out.
+        pollStateRef.current = livePollStateAfterFailure(pollStateRef.current);
+        setFailures(pollStateRef.current.failures);
+        schedule(nextPollDelayMs(pollStateRef.current.failures));
       }
     };
 
@@ -82,33 +118,25 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
         return;
       }
       setHidden(false);
-      // Resume at once instead of waiting for the next interval tick.
-      nextRetryAtRef.current = 0;
+      // Resume at once instead of waiting for the scheduled poll.
       void poll();
     };
 
     void poll();
-    const timer = window.setInterval(() => {
-      if (Date.now() < nextRetryAtRef.current) return; // still backing off
-      void poll();
-    }, intervalMs);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      clearTimer();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       controller?.abort();
     };
   }, [intervalMs]);
 
-  const status: LiveStatus = hidden
-    ? "paused"
-    : failures > 0
-      ? "reconnecting"
-      : feed
-        ? "live"
-        : "loading";
+  const status: LiveStatus = liveStatusFor({ failures, hasFeed: feed !== null, hidden });
 
   return { feed, status, lastFetchedAt, failures };
 }
+
+// Re-exported for callers that only need the threshold value.
+export { LIVE_RECONNECT_THRESHOLD };

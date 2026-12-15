@@ -1,14 +1,13 @@
 import {
   seedClips,
   seedCrons,
-  seedMessages,
   seedMetrics,
   seedRuns,
   seedStats,
   seedSummaries,
   seedVotes,
 } from "./seed";
-import type { AccountStatsMap, Store } from "./store";
+import type { AccountStatsMap, ReplyResult, Store, TaskResult } from "./store";
 import type {
   AccountStats,
   BrandStats,
@@ -23,6 +22,7 @@ import type {
   Platform,
   PlatformStats,
   Summary,
+  Task,
 } from "./types";
 import { emptyStats, isPlatform, METRIC_KEYS } from "./types";
 
@@ -31,6 +31,8 @@ type Row = {
   platform: Platform;
   url: string | null;
   thumbnail_url: string | null;
+  video_url: string | null;
+  video_embed_url: string | null;
   hook: string;
   caption: string | null;
   posted_at: string;
@@ -83,6 +85,8 @@ function cloneClip(input: ClipInput & { rating?: number | null }): Row {
     platform: input.platform ?? "tiktok",
     url: input.url ?? null,
     thumbnail_url: input.thumbnail_url ?? null,
+    video_url: input.video_url ?? null,
+    video_embed_url: input.video_embed_url ?? null,
     hook: input.hook ?? "",
     caption: input.caption ?? null,
     posted_at: input.posted_at ?? new Date().toISOString(),
@@ -115,8 +119,10 @@ export function createMemoryStore(): Store {
   let runs: JobRun[] = [];
   let summaries: Summary[] = [];
   let stats: BrandStats = { users: 0, servers: 0, updated_at: new Date().toISOString() };
-  let messages: ChatMessage[] = [];
-  let messageId = 1;
+  let chat: ChatMessage[] = [];
+  let chatId = 1;
+  let tasks: Task[] = [];
+  let taskId = 1;
   let accounts: Record<Platform, AccountStats | null> = {
     tiktok: null,
     youtube: null,
@@ -149,11 +155,10 @@ export function createMemoryStore(): Store {
       runs = seedRuns().map((run, index) => ({ ...run, id: index + 1 }));
       summaries = seedSummaries();
       stats = seedStats();
-      messages = seedMessages().map((message) => ({
-        ...message,
-        status: message.status,
-        id: messageId++,
-      }));
+      chat = [];
+      chatId = 1;
+      tasks = [];
+      taskId = 1;
       votes = seedVotes();
       accounts = { tiktok: null, youtube: null, instagram: null };
     },
@@ -218,21 +223,101 @@ export function createMemoryStore(): Store {
       };
     },
 
-    async listMessages(afterId) {
-      return messages.filter((message) => message.id > afterId);
+    async listChat(afterId) {
+      return chat.filter((message) => message.id > afterId).sort((a, b) => a.id - b.id);
     },
 
-    async addMessage(input) {
+    async addOwnerMessage(body) {
       const created: ChatMessage = {
-        id: messageId++,
-        thread_id: input.threadId,
-        sender: input.sender,
-        text: input.text,
-        status: input.status ?? (input.sender === "owner" ? "open" : "answered"),
+        id: chatId++,
+        role: "owner",
+        body,
         created_at: new Date().toISOString(),
+        status: "pending",
+        answered_at: null,
+        reply_to: null,
       };
-      messages.push(created);
-      return created;
+      chat.push(created);
+      return { ...created };
+    },
+
+    async addBuffyMessage(body) {
+      const pending = chat.find((message) => message.role === "owner" && message.status === "pending");
+      if (pending) {
+        const result = await store.replyToChat(pending.id, body);
+        if (result.ok && result.reply) return result.reply;
+      }
+      const created: ChatMessage = {
+        id: chatId++,
+        role: "buffy",
+        body,
+        created_at: new Date().toISOString(),
+        status: "answered",
+        answered_at: new Date().toISOString(),
+        reply_to: null,
+      };
+      chat.push(created);
+      return { ...created };
+    },
+
+    async replyToChat(messageId, body): Promise<ReplyResult> {
+      const target = chat.find((message) => message.id === messageId);
+      if (!target || target.role !== "owner") return { ok: false, reason: "not_found" };
+      if (target.status === "answered") {
+        const existing = chat.find((message) => message.reply_to === messageId) ?? null;
+        return { ok: true, reply: existing ? { ...existing } : null, already: true };
+      }
+      const now = new Date().toISOString();
+      const reply: ChatMessage = {
+        id: chatId++,
+        role: "buffy",
+        body,
+        created_at: now,
+        status: "answered",
+        answered_at: now,
+        reply_to: messageId,
+      };
+      chat.push(reply);
+      target.status = "answered";
+      target.answered_at = now;
+      return { ok: true, reply: { ...reply }, already: false };
+    },
+
+    async listPendingChat() {
+      return chat
+        .filter((message) => message.role === "owner" && message.status === "pending")
+        .sort((a, b) => a.id - b.id);
+    },
+
+    async listTasks(limit) {
+      return [...tasks].sort((a, b) => b.id - a.id).slice(0, limit);
+    },
+
+    async addTask(body) {
+      const created: Task = {
+        id: taskId++,
+        body,
+        status: "pending",
+        result: null,
+        created_at: new Date().toISOString(),
+        done_at: null,
+      };
+      tasks.push(created);
+      return { ...created };
+    },
+
+    async listPendingTasks() {
+      return tasks.filter((task) => task.status === "pending").sort((a, b) => a.id - b.id);
+    },
+
+    async completeTask(id, result): Promise<TaskResult> {
+      const target = tasks.find((task) => task.id === id);
+      if (!target) return { ok: false, reason: "not_found" };
+      if (target.status === "done") return { ok: true, task: { ...target }, already: true };
+      target.status = "done";
+      target.result = result;
+      target.done_at = new Date().toISOString();
+      return { ok: true, task: { ...target }, already: false };
     },
 
     async ingest(body: IngestBody) {
@@ -262,6 +347,8 @@ export function createMemoryStore(): Store {
           if (input.platform !== undefined) next.platform = input.platform;
           if (input.url !== undefined) next.url = input.url;
           if (input.thumbnail_url !== undefined) next.thumbnail_url = input.thumbnail_url;
+          if (input.video_url !== undefined) next.video_url = input.video_url;
+          if (input.video_embed_url !== undefined) next.video_embed_url = input.video_embed_url;
           if (input.hook !== undefined) next.hook = input.hook;
           if (input.caption !== undefined) next.caption = input.caption;
           if (input.posted_at !== undefined) next.posted_at = input.posted_at;
@@ -349,12 +436,7 @@ export function createMemoryStore(): Store {
       }
 
       if (body.reply) {
-        const message = await store.addMessage({
-          threadId: body.reply.thread_id ?? "main",
-          sender: "assistant",
-          text: body.reply.text,
-          status: "answered",
-        });
+        const message = await store.addBuffyMessage(body.reply.text);
         report.reply = { id: message.id };
       }
 

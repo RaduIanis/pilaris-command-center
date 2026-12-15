@@ -1,8 +1,17 @@
+import { NextResponse } from "next/server";
 import { isAuthed } from "@/lib/auth";
+import { bucharestToday } from "@/lib/format";
 import { getStore } from "@/lib/store";
-import { PLATFORMS } from "@/lib/types";
+import { PLATFORMS, type Clip, type Platform } from "@/lib/types";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const CHANNEL_COLUMN: Record<Platform, string> = {
+  tiktok: "tiktok",
+  youtube: "shorts",
+  instagram: "instagram",
+};
 
 function cell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
@@ -10,71 +19,60 @@ function cell(value: string | number | null | undefined): string {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-/**
- * GET /api/clips/export (session)
- * CSV, one row per clip, one group of columns per channel.
- * Empty cell = no data yet (null).
- */
+function clipRow(clip: Clip): Array<string | number | null> {
+  const row: Array<string | number | null> = [
+    clip.id,
+    clip.posted_at,
+    clip.hook,
+    clip.caption,
+    clip.format,
+    clip.duration,
+    clip.views,
+  ];
+  for (const platform of PLATFORMS) {
+    const metric = clip.stats[platform];
+    row.push(metric.views, metric.likes, metric.comments, metric.shares, metric.saves);
+  }
+  row.push(clip.rating > 0 ? clip.rating : null, clip.wins, clip.losses, clip.video_url, clip.video_embed_url);
+  return row;
+}
+
+const HEADER = [
+  "id",
+  "posted_at",
+  "hook",
+  "caption",
+  "format",
+  "duration_seconds",
+  "total_views",
+  ...PLATFORMS.flatMap((platform) => {
+    const name = CHANNEL_COLUMN[platform];
+    return [`${name}_views`, `${name}_likes`, `${name}_comments`, `${name}_shares`, `${name}_saves`];
+  }),
+  "rating",
+  "arena_wins",
+  "arena_losses",
+  "video_url",
+  "video_embed_url",
+];
+
+/** CSV of the clip table: one row per clip, metrics per channel. Empty cell = no data yet. Auth: session. */
 export async function GET() {
   if (!(await isAuthed())) {
-    return new Response(JSON.stringify({ error: "unauthorised" }), {
-      status: 401,
-      headers: { "content-type": "application/json" },
-    });
+    return NextResponse.json({ ok: false, error: "unauthorised" }, { status: 401 });
   }
+
   const store = await getStore();
   const clips = await store.listClips();
+  const lines = [HEADER.join(",")];
+  for (const clip of clips) lines.push(clipRow(clip).map(cell).join(","));
+  const csv = `${lines.join("\r\n")}\r\n`;
 
-  const header = [
-    "id",
-    "posted_at",
-    "hook",
-    "caption",
-    "format",
-    "duration_seconds",
-    "total_views",
-    ...PLATFORMS.flatMap((platform) => ["views", "likes", "comments", "shares", "saves"].map((metric) => `${platform}_${metric}`)),
-    "rating",
-    "arena_wins",
-    "arena_losses",
-    "video_url",
-    "video_embed_url",
-  ];
-
-  const rows = clips.map((clip) =>
-    [
-      clip.id,
-      clip.posted_at,
-      clip.hook,
-      clip.caption,
-      clip.format,
-      clip.duration,
-      clip.views > 0 ? clip.views : null,
-      ...PLATFORMS.flatMap((platform) => [
-        clip.stats[platform].views,
-        clip.stats[platform].likes,
-        clip.stats[platform].comments,
-        clip.stats[platform].shares,
-        clip.stats[platform].saves,
-      ]),
-      clip.rating > 0 ? clip.rating : null,
-      clip.wins,
-      clip.losses,
-      clip.video_url,
-      clip.video_embed_url,
-    ]
-      .map(cell)
-      .join(","),
-  );
-
-  const csv = [header.join(","), ...rows].join("\r\n") + "\r\n";
-  const today = new Date().toISOString().slice(0, 10);
-
-  return new Response(csv, {
+  return new NextResponse(csv, {
     status: 200,
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="pilaris-clips-${today}.csv"`,
+      "content-disposition": `attachment; filename="pilaris-clips-${bucharestToday()}.csv"`,
       "cache-control": "no-store",
     },
   });

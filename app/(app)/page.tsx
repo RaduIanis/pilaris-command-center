@@ -1,363 +1,277 @@
 import Link from "next/link";
-import { getAccountStats, getStore } from "@/lib/store";
-import { seedAccountStats } from "@/lib/seed";
-import {
-  brandFromStats,
-  buildOverview,
-  formatBucharestDay,
-  formatBucharestShort,
-  winRate,
-  type Overview,
-} from "@/lib/overview";
-import { formatCompact, formatNumber, timeAgo } from "@/lib/format";
-import { PLATFORMS, PLATFORM_LABEL } from "@/lib/types";
-import { EngagementChart, ViewsChart } from "@/components/Charts";
+import { getStore } from "@/lib/store";
+import { buildOverview, type ChannelTotals } from "@/lib/overview";
+import { formatCompact, longDate, timeAgo } from "@/lib/format";
+import { PLATFORMS, type Clip, type Platform } from "@/lib/types";
+import { EmptyState, Label, PageHeader, SectionLabel } from "@/components/ui";
+import { SummaryCard } from "@/components/SummaryCard";
 import { Thumb } from "@/components/Thumb";
-import { IconArrowUpRight, IconBolt, IconUsers } from "@/components/icons";
-
-const RUN_STRIP_LIMIT = 10;
-const CRON_STRIP_LIMIT = 10;
+import { EngagementChart, ViewsChart } from "@/components/Charts";
 
 export const dynamic = "force-dynamic";
 
-export async function loadOverview(): Promise<Overview> {
-  const store = getStore();
-  try {
-    const [clips, crons, summaries, brand, runs, accountStats] = await Promise.all([
-      store.listClips(),
-      store.listCrons(),
-      store.listSummaries(),
-      store.getStats(),
-      store.listRuns(30),
-      getAccountStats(store),
-    ]);
-    const accounts = hasAccountStats(accountStats) ? accountStats : seedAccountStats();
-    const overview = buildOverview(clips, crons, summaries, brand, accounts, runs.length > 0);
-    return { ...overview, brand: brandFromStats(brand), recent_runs: runs.slice(0, RUN_STRIP_LIMIT) };
-  } catch {
-    return buildOverview([], [], [], {}, seedAccountStats(), false);
-  }
+const CHANNEL_NAME: Record<Platform, string> = {
+  tiktok: "TikTok",
+  youtube: "YouTube Shorts",
+  instagram: "Instagram",
+};
+
+const CHANNEL_NOTE: Record<Platform, string> = {
+  tiktok: "TT",
+  youtube: "Shorts",
+  instagram: "IG",
+};
+
+function channelSplit(clip: Clip): string {
+  return PLATFORMS.flatMap((platform) => {
+    const value = clip.stats[platform].views;
+    return value === null ? [] : [`${CHANNEL_NOTE[platform]} ${formatCompact(value)}`];
+  }).join(" · ");
 }
 
-function hasAccountStats(map: Awaited<ReturnType<typeof getAccountStats>>): boolean {
-  return Object.values(map).some((entry) => entry !== null);
+function followersNote(channel: ChannelTotals): string {
+  const parts: string[] = [];
+  parts.push(channel.followers === null ? "followers no data yet" : `${formatCompact(channel.followers)} followers`);
+  if (channel.account_views !== null) parts.push(`${formatCompact(channel.account_views)} account views`);
+  if (channel.account_likes !== null) parts.push(`${formatCompact(channel.account_likes)} account likes`);
+  return parts.join(" · ");
 }
 
 export default async function OverviewPage() {
-  const overview = await loadOverview();
-  const { totals, brand, summary, crons, runs, jobs, clips, accounts, daily, engagement, top_clips, best_hook } =
-    overview;
-  const failing = crons.filter((cron) => cron.status === "failed").length;
-  const heading =
-    totals.views_30d === 0
-      ? "No views yet — send your first clip"
-      : `Everything for the next drop — ${formatCompact(totals.views_30d)} views in 30 days`;
+  const store = await getStore();
+  const [clips, crons, summaries, stats, runs, accounts] = await Promise.all([
+    store.listClips(),
+    store.listCrons(),
+    store.listSummaries(),
+    store.getStats(),
+    store.listRuns(1),
+    store.getAccountStats(),
+  ]);
+
+  const data = buildOverview(clips, crons, summaries, stats, accounts, runs.length > 0);
+  const lastRun = runs[0];
+  const best = data.top[0] ?? null;
 
   return (
-    <div className="space-y-5">
-      <section className="panel overflow-hidden p-6 sm:p-8">
-        <p className="label">Overview</p>
-        <h1 className="mt-3 max-w-3xl text-[26px] leading-[1.15] font-medium tracking-[-0.02em] text-[#f0f0f2] sm:text-[34px]">
-          {heading}
-        </h1>
-        <p className="mt-3 max-w-xl text-[13px] leading-relaxed text-muted">
-          Views, engagement, followers and creators in one place. Every number comes from the ingest
-          endpoint; empty cells say "no data yet" instead of showing zero.
-        </p>
-        <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 lg:grid-cols-6">
-          <Stat label="Total views" value={totals.views_30d > 0 ? formatCompact(totals.views_30d) : "—"} hint="30 days, all channels" />
-          <Stat
-            label="Total followers"
-            value={totals.followers === null ? "—" : formatCompact(totals.followers)}
-            hint={totals.followers === null ? "no data yet" : "all channels"}
-          />
-          {PLATFORMS.map((platform) => (
-            <Stat
-              key={platform}
-              label={`${PLATFORM_LABEL[platform]} views`}
-              value={
-                totals.by_channel[platform].views === null
-                  ? "—"
-                  : formatCompact(totals.by_channel[platform].views)
-              }
-              hint={
-                totals.by_channel[platform].views === null
-                  ? "no data yet"
-                  : `${formatCompact(totals.by_channel[platform].publications)} publications`
-              }
-              accent={platform === "tiktok"}
-            />
-          ))}
-          <Stat label="Creators" value={formatNumber(brand.users)} hint={`${formatNumber(brand.servers)} servers`} />
-        </div>
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          <Mini label="Likes" value={totals.likes} tone="lime" />
-          <Mini label="Comments" value={totals.comments} tone="lime" />
-          <Mini label="Shares" value={totals.shares} tone="soft" />
-          <Mini label="Saves" value={totals.saves} tone="soft" />
-          <Mini label="Arena votes" value={totals.votes > 0 ? formatNumber(totals.votes) : null} tone="soft" />
-          <Mini label="Job runs" value={runs.total > 0 ? formatNumber(runs.total) : null} tone="soft" />
-        </div>
-      </section>
+    <div>
+      <PageHeader title="Overview" meta={longDate(new Date().toISOString())} />
 
-      <section className="panel p-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="label">Channel totals</p>
-            <h2 className="mt-1 text-[17px] text-[#f0f0f2]">Views, likes and followers per channel</h2>
+      <section className="grid gap-4 lg:grid-cols-[1.12fr_1fr]">
+        <div className="panel p-5 md:p-6">
+          <div className="flex items-center justify-between">
+            <Label>Views by channel</Label>
+            <span className="label text-[9px]">all clips</span>
           </div>
-          <Link href="/clips" className="inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-lime">
-            Open clips <IconArrowUpRight size={13} />
-          </Link>
-        </div>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[560px] border-collapse text-left">
-            <thead>
-              <tr>
-                <th className="label w-[110px] pb-2 text-[9px] font-normal">Channel</th>
-                {["Views", "Likes", "Comments", "Shares", "Saves", "Followers"].map((col) => (
-                  <th key={col} className="label pb-2 text-right text-[9px] font-normal">
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {PLATFORMS.map((platform) => {
-                const channel = totals.by_channel[platform];
-                const account = accounts[platform];
-                const cells: Array<number | null> = [
-                  channel.views,
-                  channel.likes,
-                  channel.comments,
-                  channel.shares,
-                  channel.saves,
-                  account?.followers ?? null,
-                ];
-                return (
-                  <tr key={platform} className="border-t border-line">
-                    <td className="py-[10px] text-[12px] text-soft">{PLATFORM_LABEL[platform]}</td>
-                    {cells.map((value, index) => (
-                      <td
-                        key={index}
-                        className={`tnum py-[10px] text-right text-[12px] ${
-                          value === null ? "text-[#4a4a55]" : index === 0 ? "text-lime" : "text-soft"
-                        }`}
-                      >
-                        {value === null ? "—" : formatCompact(value)}
-                      </td>
-                    ))}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p className="mt-2 text-[11px] text-muted">
-          A dash (—) means no data yet. Sum cells ignore channels that still have no data.
-        </p>
-      </section>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <section className="panel p-5">
-          <p className="label">Views per day</p>
-          <h2 className="mt-1 text-[17px] text-[#f0f0f2]">Views by channel per post day</h2>
-          <div className="mt-4">
-            <ViewsChart daily={daily} />
+          <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span className="tnum text-[48px] leading-none tracking-[-0.045em] md:text-[60px]">
+              {data.hasViews ? formatCompact(data.totalViews) : "—"}
+            </span>
+            <span className="text-[12px] text-muted">total views</span>
           </div>
-        </section>
-        <section className="panel p-5">
-          <p className="label">Best hook</p>
-          {best_hook ? (
-            <div className="mt-3">
-              <Thumb clip={best_hook.clip} compact />
-              <p className="mt-3 text-[14px] leading-snug text-[#f2f2f4]">{best_hook.clip.hook}</p>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="tnum text-[22px] leading-none text-lime">
-                  {formatCompact(best_hook.views)}
-                </span>
-                <span className="text-[11px] text-muted">views · {PLATFORM_LABEL[best_hook.platform]}</span>
-              </div>
-              <p className="mt-2 text-[11px] text-muted">
-                Posted {formatBucharestDay(best_hook.clip.posted_at)} · highest views on one channel
-              </p>
-            </div>
-          ) : (
-            <p className="mt-3 text-[13px] text-muted">No views yet. Send clips[].stats to see the best hook.</p>
-          )}
-        </section>
-      </div>
 
-      <section className="panel p-5">
-        <p className="label">Engagement per day</p>
-        <h2 className="mt-1 text-[17px] text-[#f0f0f2]">Likes and comments by post day</h2>
-        <div className="mt-4">
-          <EngagementChart engagement={engagement} />
-        </div>
-      </section>
-
-      <section className="panel p-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="label">Top 3 clips</p>
-            <h2 className="mt-1 text-[17px] text-[#f0f0f2]">Most views across all channels</h2>
-          </div>
-          <span className="text-[11px] text-muted">
-            {clips.length > 0 ? `${clips.length} clips tracked` : "no clips yet"}
-          </span>
-        </div>
-        {top_clips.length === 0 ? (
-          <p className="mt-4 text-[13px] text-muted">No clips yet. Send a clips array to /api/ingest.</p>
-        ) : (
-          <div className="mt-4 grid gap-3 md:grid-cols-3">
-            {top_clips.map((clip, index) => (
-              <Link
-                key={clip.id}
-                href="/clips"
-                className="group rounded-[14px] border border-line bg-panel2/60 p-3 transition-colors hover:border-lime/40"
+          <div className="mt-6">
+            {data.channels.map((channel) => (
+              <div
+                key={channel.platform}
+                className="flex items-center justify-between gap-3 border-t border-line py-3 first:border-t-0 first:pt-0"
               >
-                <Thumb clip={clip} compact />
-                <div className="mt-3 flex items-start gap-3">
-                  <span className="tnum text-[22px] leading-none text-lime">0{index + 1}</span>
-                  <p className="line-clamp-2 flex-1 text-[13px] leading-snug text-[#f2f2f4]">{clip.hook}</p>
+                <div className="min-w-0">
+                  <div className="text-[13px] text-soft">{CHANNEL_NAME[channel.platform]}</div>
+                  <div className="mt-1 text-[10px] leading-snug text-muted">{followersNote(channel)}</div>
                 </div>
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-                  <span className="tnum text-[12px] text-soft">{formatCompact(clip.views)} views</span>
-                  <span>{formatBucharestShort(clip.posted_at)}</span>
-                  <span className="tnum">
-                    {clip.wins + clip.losses === 0 ? "no votes" : `${winRate(clip)}% win`}
-                  </span>
+                <div className="text-right">
+                  <div
+                    className={`tnum text-[16px] leading-none ${
+                      channel.views === null ? "text-[12px] text-muted" : "text-[#f2f2f4]"
+                    }`}
+                  >
+                    {channel.views === null ? "no data yet" : formatCompact(channel.views)}
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted">views</div>
                 </div>
-              </Link>
+              </div>
             ))}
           </div>
-        )}
+        </div>
+
+        <div className="panel p-5 md:p-6">
+          <div className="flex items-center justify-between">
+            <Label>Best hook</Label>
+            {best ? <span className="label text-[9px]">{timeAgo(best.posted_at)}</span> : null}
+          </div>
+
+          {best ? (
+            <Link href="/clips" className="group mt-4 block">
+              <div className="overflow-hidden rounded-xl border border-line">
+                <Thumb clip={best} />
+              </div>
+              <p className="mt-4 text-[16px] leading-snug text-[#f2f2f4] group-hover:text-white">
+                {best.hook}
+              </p>
+              <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                <span className="tnum text-[22px] leading-none text-lime">
+                  {formatCompact(best.views)}
+                </span>
+                <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
+                <span className="ml-auto text-[11px] text-muted">{channelSplit(best)}</span>
+              </div>
+            </Link>
+          ) : (
+            <div className="mt-4">
+              <EmptyState
+                title="No clips with views yet"
+                hint="Push clips with clip stats to /api/ingest and the best hook shows up here."
+              />
+            </div>
+          )}
+        </div>
       </section>
 
-      <section className="panel p-5">
-        <div className="flex items-end justify-between gap-3">
-          <div>
-            <p className="label">Jobs</p>
-            <h2 className="mt-1 text-[17px] text-[#f0f0f2]">Cron status</h2>
+      <section className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <TotalCell label="Likes" value={data.totals.likes} />
+        <TotalCell label="Comments" value={data.totals.comments} />
+        <TotalCell label="Shares" value={data.totals.shares} />
+        <TotalCell label="Saves" value={data.totals.saves} />
+      </section>
+
+      <section className="mt-4 grid gap-4 lg:grid-cols-2">
+        <div className="panel p-5 md:p-6">
+          <div className="flex items-center justify-between">
+            <Label>Views per day</Label>
+            <span className="label text-[9px]">by post date</span>
           </div>
-          <Link href="/schedule" className="inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-lime">
-            Open schedule <IconArrowUpRight size={13} />
-          </Link>
+          <div className="mt-5">
+            <ViewsChart days={data.days} />
+          </div>
         </div>
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <SmallStat label="Jobs" value={formatNumber(jobs.total)} />
-          <SmallStat label="OK" value={formatNumber(jobs.ok)} tone="lime" />
-          <SmallStat label="Failed" value={formatNumber(failing)} tone={failing > 0 ? "red" : undefined} />
-          <SmallStat label="Runs" value={runs.total > 0 ? formatNumber(runs.total) : "—"} />
-          <SmallStat
-            label="Last run"
-            value={runs.last_run_at ? timeAgo(runs.last_run_at) : "—"}
-            small
+        <div className="panel p-5 md:p-6">
+          <div className="flex items-center justify-between">
+            <Label>Engagement per day</Label>
+            <span className="label text-[9px]">likes + comments</span>
+          </div>
+          <div className="mt-5">
+            <EngagementChart days={data.engagementDays} />
+          </div>
+        </div>
+      </section>
+
+      <section className="mt-8">
+        <SectionLabel right={<span className="text-[11px] text-muted">by total views</span>}>
+          Top 3 clips
+        </SectionLabel>
+        {data.top.length === 0 ? (
+          <EmptyState
+            title="No clips with views yet"
+            hint="Send clip stats to /api/ingest to rank your clips here."
           />
-        </div>
-        {crons.length === 0 ? (
-          <p className="mt-4 text-[13px] text-muted">No crons yet. Send a crons array to /api/ingest.</p>
         ) : (
-          <ul className="mt-4 divide-y divide-line border-t border-line">
-            {crons.slice(0, CRON_STRIP_LIMIT).map((cron) => (
-              <li key={cron.id} className="flex items-center gap-3 py-[9px] text-[12px]">
-                <span
-                  className={`h-[6px] w-[6px] shrink-0 rounded-full ${
-                    cron.status === "failed"
-                      ? "bg-[#ff6b6b]"
-                      : cron.status === "running"
-                        ? "bg-[#ffb347]"
-                        : cron.status === "unknown"
-                          ? "bg-[#4a4a55]"
-                          : "bg-lime"
-                  }`}
-                />
-                <span className="min-w-0 flex-1 truncate text-soft">{cron.name || cron.id}</span>
-                <span className="tnum hidden text-[11px] text-muted sm:inline">
-                  {cron.next_run ? `next ${timeAgo(cron.next_run)}` : "no next run"}
-                </span>
-                <span className="w-[54px] text-right text-[10px] uppercase tracking-[0.1em] text-muted">
-                  {cron.status}
-                </span>
+          <ol className="panel divide-y divide-line overflow-hidden">
+            {data.top.map((clip, index) => (
+              <li key={clip.id}>
+                <Link
+                  href="/clips"
+                  className="flex items-center gap-4 px-4 py-4 transition-colors hover:bg-[#15151a] sm:px-5"
+                >
+                  <span className="tnum w-6 shrink-0 text-[12px] text-muted">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <div className="hidden w-[104px] shrink-0 overflow-hidden rounded-lg border border-line sm:block">
+                    <Thumb clip={clip} compact />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14px] text-[#f2f2f4]">{clip.hook}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                      <span>{timeAgo(clip.posted_at)}</span>
+                      <span>{channelSplit(clip)}</span>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="tnum text-[18px] leading-none text-lime">
+                      {formatCompact(clip.views)}
+                    </div>
+                    <div className="mt-1 text-[10px] uppercase tracking-[0.1em] text-muted">views</div>
+                  </div>
+                </Link>
               </li>
             ))}
-          </ul>
+          </ol>
         )}
       </section>
 
-      <section className="panel p-5">
-        <p className="label">Summary</p>
-        {summary ? (
-          <p className="mt-2 max-w-3xl text-[14px] leading-relaxed text-soft">
-            <span className="mr-2 text-[11px] uppercase tracking-[0.1em] text-muted">
-              {formatBucharestShort(summary.date + "T12:00:00Z")}
-            </span>
-            {summary.text}
-          </p>
-        ) : (
-          <p className="mt-2 text-[13px] text-muted">
-            No summary yet. Send a summary object to /api/ingest.
-          </p>
-        )}
+      <section className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        <StatusCell
+          label="Jobs scheduled"
+          value={String(data.jobs.scheduled)}
+          note="Bucharest time"
+          accent
+        />
+        <StatusCell
+          label="Jobs running"
+          value={data.jobs.hasRunData ? String(data.jobs.running) : "—"}
+          note={data.jobs.hasRunData ? "in progress" : "no run data yet"}
+        />
+        <StatusCell
+          label="Jobs failed"
+          value={data.jobs.hasRunData ? String(data.jobs.failed) : "—"}
+          note={data.jobs.hasRunData ? "need a look" : "no run data yet"}
+        />
+        <StatusCell label="Pilaris users" value={formatCompact(data.stats.users)} note="hosted players" />
+        <StatusCell label="Servers" value={String(data.stats.servers)} note="live worlds" />
+      </section>
+
+      <section className="mt-8">
+        <SectionLabel
+          right={
+            lastRun ? (
+              <span className="text-[11px] text-muted">Last job run {timeAgo(lastRun.ran_at)}</span>
+            ) : (
+              <span className="text-[11px] text-muted">No job runs recorded yet</span>
+            )
+          }
+        >
+          The day in words
+        </SectionLabel>
+        <SummaryCard summaries={summaries} />
       </section>
     </div>
   );
 }
 
-function Stat({
+function TotalCell({ label, value }: { label: string; value: number | null }) {
+  return (
+    <div className="panel px-4 py-4">
+      <div className="label text-[9px]">{label}</div>
+      <div
+        className={`tnum mt-3 leading-none ${
+          value === null ? "text-[18px] text-muted" : "text-[26px] text-[#f2f2f4]"
+        }`}
+      >
+        {value === null ? "—" : formatCompact(value)}
+      </div>
+      <div className="mt-2 text-[11px] text-muted">{value === null ? "no data yet" : "all channels"}</div>
+    </div>
+  );
+}
+
+function StatusCell({
   label,
   value,
-  hint,
+  note,
   accent = false,
 }: {
   label: string;
   value: string;
-  hint: string;
+  note: string;
   accent?: boolean;
 }) {
   return (
-    <div>
-      <p className="label">{label}</p>
-      <p className={`tnum mt-2 text-[24px] leading-none ${accent ? "text-lime" : "text-[#f0f0f2]"}`}>
+    <div className="panel px-4 py-4">
+      <div className="label text-[9px]">{label}</div>
+      <div className={`tnum mt-3 text-[26px] leading-none ${accent ? "text-lime" : "text-[#f2f2f4]"}`}>
         {value}
-      </p>
-      <p className="mt-2 text-[11px] text-muted">{hint}</p>
-    </div>
-  );
-}
-
-function Mini({ label, value, tone }: { label: string; value: number | null; tone: "lime" | "soft" }) {
-  return (
-    <div className="rounded-[12px] border border-line bg-panel2/50 px-3 py-[10px]">
-      <p className="label text-[9px]">{label}</p>
-      <p className={`tnum mt-1 text-[16px] leading-none ${value === null ? "text-[#4a4a55]" : tone === "lime" ? "text-lime" : "text-soft"}`}>
-        {value === null ? "—" : formatCompact(value)}
-      </p>
-    </div>
-  );
-}
-
-function SmallStat({
-  label,
-  value,
-  tone,
-  small = false,
-}: {
-  label: string;
-  value: string;
-  tone?: "lime" | "red";
-  small?: boolean;
-}) {
-  return (
-    <div className="rounded-[12px] border border-line bg-panel2/50 px-3 py-[10px]">
-      <p className="label text-[9px]">{label}</p>
-      <p
-        className={`tnum mt-1 leading-none ${small ? "text-[13px]" : "text-[18px]"} ${
-          tone === "lime" ? "text-lime" : tone === "red" ? "text-[#ff6b6b]" : "text-soft"
-        }`}
-      >
-        {value}
-      </p>
+      </div>
+      <div className="mt-2 text-[11px] text-muted">{note}</div>
     </div>
   );
 }

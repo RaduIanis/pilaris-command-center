@@ -8,6 +8,7 @@ import type { ChannelTotals } from "@/lib/overview";
 import { dailyPlatformSeries, topClips, type TopClipEntry } from "@/lib/chartData";
 import { formatMetricValue, PLATFORM_BADGE } from "@/lib/stats";
 import { PLATFORM_LABEL, PLATFORMS, type Clip, type FunnelSnapshot, type JobRun } from "@/lib/types";
+import { dashboardLoadState } from "@/lib/loading";
 import { useLiveFeed } from "@/lib/useLiveFeed";
 import { findMediaForClip, hasPlayablePreview } from "@/lib/media";
 import { useMediaManifest } from "@/lib/useMediaManifest";
@@ -16,6 +17,7 @@ import { ClipPlayer } from "./ClipPlayer";
 import { LiveIndicator } from "./LiveIndicator";
 import { OdometerNumber } from "./OdometerNumber";
 import { PostingTimeline } from "./PostingTimeline";
+import { LoadError, SkeletonBar } from "./Skeleton";
 import { Thumb } from "./Thumb";
 import { EmptyState, Label, PageHeader } from "./ui";
 import type { SlotEvent } from "@/lib/schedule";
@@ -33,14 +35,27 @@ export type LiveOverviewProps = {
  * strip (total views across TikTok + YouTube Shorts + Instagram, with the
  * per-platform breakdown), an interactive all-platform views chart
  * (grouped daily bars / stacked cumulative area), the best clip overall
- * and engagement bars for the top clips. Saved (Postgres) numbers render
- * immediately; the live feed polls every 15s and overrides channels and
- * clips on top of them.
+ * and engagement bars for the top clips. Until the first live fetch lands
+ * only skeleton shapes render — no saved numbers, zeros or placeholders.
+ * The live feed then polls every 15s and overrides channels and clips.
  */
 export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps) {
-  const { feed, status, lastFetchedAt } = useLiveFeed();
+  const { feed, status, lastFetchedAt, failures, retry } = useLiveFeed();
   const manifest = useMediaManifest();
   const [playing, setPlaying] = useState<Clip | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const loadState = retrying
+    ? "loading"
+    : dashboardLoadState({ hasFeed: feed !== null, failures, lastFetchedAt });
+
+  async function handleRetry() {
+    setRetrying(true);
+    try {
+      await retry();
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   const mergedChannels = useMemo(() => mergeChannels(channels, feed), [channels, feed]);
   const mergedClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
@@ -97,6 +112,12 @@ export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps
         action={<LiveIndicator status={status} lastFetchedAt={lastFetchedAt} />}
       />
 
+      {loadState === "loading" ? (
+        <OverviewSkeleton />
+      ) : loadState === "error" ? (
+        <LoadError onRetry={() => void handleRetry()} />
+      ) : (
+        <div className="data-fade-in">
       <PostingTimeline events={slotEvents} runs={runs} />
 
       <section aria-label="Key numbers">
@@ -144,10 +165,107 @@ export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps
           </div>
         </div>
       </section>
+        </div>
+      )}
 
       {playing ? (
         <ClipPlayer clip={playing} media={findMediaForClip(playing, manifest)} onClose={() => setPlaying(null)} />
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Skeleton shapes matching the ready layout (timeline, KPI strip, chart
+ * panel, best clip + engagement panels) so nothing jumps when data lands.
+ * Bars only — no numbers, labels-turned-text or cached values.
+ */
+function OverviewSkeleton() {
+  const barHeights = [38, 55, 44, 68, 50, 76, 42, 60, 84, 52, 70, 46, 64, 90, 58, 74, 48, 66, 80, 56];
+  const dotLefts = [6, 18, 30, 42, 54, 66, 78, 90];
+  return (
+    <div aria-busy="true" aria-label="Loading">
+      <section className="panel p-5 md:p-6" aria-hidden="true">
+        <SkeletonBar className="h-[11px] w-[7rem]" />
+        <div className="relative mt-8 h-[64px]">
+          <SkeletonBar className="absolute left-0 right-0 top-[30px] h-[3px] rounded-full" />
+          {dotLefts.map((left) => (
+            <span
+              key={left}
+              className="skeleton-shimmer absolute top-[26px] h-[11px] w-[11px] rounded-full"
+              style={{ left: `${left}%` }}
+            />
+          ))}
+        </div>
+        <div className="border-t border-line pt-3">
+          <SkeletonBar className="h-[15px] w-[9rem]" />
+          <SkeletonBar className="mt-3 h-[11px] w-2/3" />
+        </div>
+      </section>
+
+      <div className="mt-4 grid grid-cols-4 gap-2 lg:grid-cols-8" aria-hidden="true">
+        {Array.from({ length: 8 }, (_, index) => (
+          <div key={index} className="panel min-w-0 px-2 py-3 md:px-3">
+            <SkeletonBar className="h-[8px] w-3/4" />
+            <SkeletonBar className="mt-2 h-[15px] w-4/5" />
+          </div>
+        ))}
+      </div>
+      <SkeletonBar className="mt-2 h-[11px] w-2/3" />
+
+      <section className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+        <div className="panel min-w-0 p-5 md:p-6" aria-hidden="true">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <SkeletonBar className="h-[11px] w-[7.5rem]" />
+              <SkeletonBar className="mt-2 h-[26px] w-[9rem]" />
+            </div>
+            <div className="flex gap-2">
+              <SkeletonBar className="h-[27px] w-[8.5rem] rounded-full" />
+              <SkeletonBar className="h-[27px] w-[6rem] rounded-full" />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {[0, 1, 2].map((index) => (
+              <SkeletonBar key={index} className="h-[25px] w-[5.5rem] rounded-full" />
+            ))}
+          </div>
+          <div className="mt-4 flex h-[128px] items-end gap-[3px] md:h-[150px]">
+            {barHeights.map((height, index) => (
+              <span
+                key={index}
+                className="skeleton-shimmer min-w-0 flex-1 rounded-t-[2px]"
+                style={{ height: `${height}%` }}
+              />
+            ))}
+          </div>
+          <SkeletonBar className="mt-3 h-[11px] w-1/2" />
+        </div>
+
+        <div className="min-w-0 space-y-4" aria-hidden="true">
+          <div className="panel p-5 md:p-6">
+            <SkeletonBar className="h-[11px] w-[5rem]" />
+            <div className="mt-4 flex gap-4">
+              <span className="skeleton-shimmer aspect-[3/4] w-[76px] shrink-0 rounded-xl" />
+              <div className="min-w-0 flex-1">
+                <SkeletonBar className="h-[14px] w-full" />
+                <SkeletonBar className="mt-2 h-[14px] w-3/4" />
+                <SkeletonBar className="mt-3 h-[22px] w-[7rem]" />
+                <SkeletonBar className="mt-2 h-[11px] w-2/3" />
+              </div>
+            </div>
+          </div>
+
+          <div className="panel p-5 md:p-6">
+            <SkeletonBar className="h-[11px] w-[8rem]" />
+            <div className="mt-4 space-y-2">
+              {Array.from({ length: 5 }, (_, index) => (
+                <SkeletonBar key={index} className="h-[42px] rounded-xl" />
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

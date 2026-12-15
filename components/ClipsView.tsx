@@ -7,6 +7,7 @@ import { postedAgeLabel, timeAgo } from "@/lib/format";
 import { mergeLiveIntoClips, recentOrder } from "@/lib/liveMerge";
 import { winRate } from "@/lib/overview";
 import { clipEngagement, clipSummary, hasChannelData, sumChannel } from "@/lib/stats";
+import { dashboardLoadState } from "@/lib/loading";
 import { useLiveFeed } from "@/lib/useLiveFeed";
 import { findMediaForClip, hasPlayablePreview, type MediaManifest } from "@/lib/media";
 import { useMediaManifest } from "@/lib/useMediaManifest";
@@ -16,6 +17,7 @@ import { CopyButton } from "./CopyButton";
 import { LiveIndicator } from "./LiveIndicator";
 import { OdometerNumber } from "./OdometerNumber";
 import { Stars } from "./Stars";
+import { LoadError, SkeletonBar } from "./Skeleton";
 import { Thumb } from "./Thumb";
 import { EmptyState, Label, PageHeader, Pill } from "./ui";
 
@@ -40,8 +42,24 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   // Live feed polls instantly on mount and then every 15s; new clips from
   // TikTok / Shorts / Instagram appear here without a reload, and ratings /
   // arena records on saved clips are preserved through the merge.
-  const { feed, status, lastFetchedAt } = useLiveFeed();
+  const { feed, status, lastFetchedAt, failures, retry } = useLiveFeed();
   const manifest = useMediaManifest();
+  // Until the first live fetch lands, only skeleton shapes render — no
+  // saved-clip numbers, zeros or placeholders. A genuine failure (no feed
+  // after repeated polls) shows the retry state instead of fake numbers.
+  const [retrying, setRetrying] = useState(false);
+  const loadState = retrying
+    ? "loading"
+    : dashboardLoadState({ hasFeed: feed !== null, failures, lastFetchedAt });
+
+  async function handleRetry() {
+    setRetrying(true);
+    try {
+      await retry();
+    } finally {
+      setRetrying(false);
+    }
+  }
   const displayClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
   // Recent (newest first) is the landing order: the newest clip is always
@@ -196,9 +214,13 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       <PageHeader
         title="Clips"
         meta={
-          <>
-            <OdometerNumber value={displayClips.length} /> clips · all channels
-          </>
+          loadState === "ready" ? (
+            <>
+              <OdometerNumber value={displayClips.length} /> clips · all channels
+            </>
+          ) : (
+            <SkeletonBar className="h-[11px] w-[8.5rem]" />
+          )
         }
         action={
           <span className="flex items-center gap-3">
@@ -224,10 +246,14 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
         </p>
       ) : null}
 
-      {mode === "arena" ? (
+      {loadState === "loading" ? (
+        <ClipsSkeleton />
+      ) : loadState === "error" ? (
+        <LoadError onRetry={() => void handleRetry()} />
+      ) : mode === "arena" ? (
         <Arena clips={clips} setClips={setClips} manifest={manifest} />
       ) : (
-        <>
+        <div className="data-fade-in">
           <div className="mb-5 flex flex-wrap items-center gap-2">
             {filters.map((filter) => {
               const active = platform === filter.key;
@@ -437,7 +463,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
               })}
             </div>
           )}
-        </>
+        </div>
       )}
 
       {playing ? (
@@ -451,6 +477,42 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
           onSave={(draft) => saveReview(reviewing, draft)}
         />
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Skeleton clip cards matching the ready grid (thumbnail, title lines,
+ * views row, per-platform metric rows) so nothing jumps when data lands.
+ * Shapes only — no hooks, numbers or placeholders.
+ */
+function ClipsSkeleton() {
+  return (
+    <div
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"
+      aria-busy="true"
+      aria-label="Loading"
+      aria-hidden="true"
+    >
+      {Array.from({ length: 6 }, (_, cardIndex) => (
+        <article key={cardIndex} className="panel overflow-hidden">
+          <span className="skeleton-shimmer block aspect-[4/5] w-full rounded-none" />
+          <div className="p-4">
+            <SkeletonBar className="h-[14px] w-full" />
+            <SkeletonBar className="mt-2 h-[14px] w-3/4" />
+            <div className="mt-3 flex items-end justify-between gap-3">
+              <SkeletonBar className="h-[20px] w-[7rem]" />
+              <SkeletonBar className="h-[13px] w-[3rem]" />
+            </div>
+            <div className="mt-4 border-t border-line pt-3">
+              {[0, 1, 2].map((rowIndex) => (
+                <SkeletonBar key={rowIndex} className="mt-[6px] h-[11px] w-full first:mt-0" />
+              ))}
+            </div>
+            <SkeletonBar className="mt-3 h-[11px] w-1/2" />
+          </div>
+        </article>
+      ))}
     </div>
   );
 }

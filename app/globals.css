@@ -46,6 +46,36 @@ body {
   font-feature-settings: "tnum";
 }
 
+/* Loading skeletons (components/Skeleton.tsx): shimmering placeholder
+   shapes shown instead of any numbers while the live feed connects. */
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(100deg, #16161b 40%, #262631 50%, #16161b 60%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.5s ease-in-out infinite;
+}
+
+@keyframes data-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.data-fade-in {
+  animation: data-fade-in 0.45s ease-out both;
+}
+
 /* Odometer digits (components/OdometerNumber.tsx): one 0-9 strip per digit
    column, translated by whole ems so only rolling digits move. */
 .odometer-cell {
@@ -120,6 +150,15 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none;
+    background: #1d1d24;
+  }
+
+  .data-fade-in {
+    animation: none;
+  }
+
   .odometer-strip {
     transition: none;
   }

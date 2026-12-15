@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   cumulativeSeries,
   smoothPath,
@@ -8,6 +8,13 @@ import {
   type DailyPoint,
   type TopClipEntry,
 } from "@/lib/chartData";
+import {
+  chartTooltipReducer,
+  initialChartTooltipState,
+  isChartTooltipVisible,
+  type ChartPointerType,
+  type ChartTooltipEvent,
+} from "@/lib/chartTooltip";
 import { postedAgeLabel } from "@/lib/format";
 import { formatMetricValue, PLATFORM_BADGE } from "@/lib/stats";
 import { PLATFORM_LABEL, PLATFORMS, type Platform } from "@/lib/types";
@@ -39,20 +46,30 @@ function sumKnown(values: Array<number | null>): number | null {
   return total;
 }
 
+function toChartPointerType(pointerType: string): ChartPointerType {
+  return pointerType === "touch" ? "touch" : pointerType === "pen" ? "pen" : "mouse";
+}
+
 /**
  * All-platform views chart: per-day grouped bars (TikTok / YouTube Shorts /
  * Instagram side by side) or a stacked cumulative area, over the last
  * 7/14/30 days. The legend toggles each platform on and off (at least one
- * platform always stays visible). Bars, stack boundaries and the axis
- * respond to hover, tap and focus — the selected point shows each visible
- * platform's exact number, plus the total, in a tooltip and in the header.
- * Null platform-days have no bar (honest gap); cumulative series carry the
- * last known total forward until the next known day.
+ * platform always stays visible). No tooltip is shown by default: it
+ * appears only while the user hovers with a mouse, presses/drags on the
+ * chart, or focuses a point, and hides again on release/leave. While
+ * interacting, the pointed-at day's exact per-platform numbers (plus the
+ * total) show in the tooltip and in the header; otherwise the header
+ * shows the window total. Null platform-days have no bar (honest gap);
+ * cumulative series carry the last known total forward until the next
+ * known day.
  */
 export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
   const [range, setRange] = useState<number>(14);
   const [mode, setMode] = useState<Mode>("daily");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [tooltip, setTooltip] = useState(initialChartTooltipState);
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const dispatchTooltip = (event: ChartTooltipEvent) =>
+    setTooltip((current) => chartTooltipReducer(current, event));
   const [visiblePlatforms, setVisiblePlatforms] = useState<Record<Platform, boolean>>({
     tiktok: true,
     youtube: true,
@@ -81,19 +98,19 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
   const windowTotal = sumKnown(shownPlatforms.map((platform) => windowByPlatform[platform]));
   const hasData = visible.some((point) => totalAt(point) !== null);
 
-  const selectedIndex = (() => {
-    const byKey = selectedKey ? visible.findIndex((point) => point.key === selectedKey) : -1;
-    if (byKey >= 0) return byKey;
-    for (let i = visible.length - 1; i >= 0; i -= 1) {
-      if (totalAt(visible[i] as CumulativePoint) !== null) return i;
-    }
-    return Math.max(0, visible.length - 1);
-  })();
-
-  const selected = visible[selectedIndex] ?? null;
-  const selectedValue = selected ? totalAt(selected) : null;
-
   const n = visible.length;
+
+  // Tooltip is interaction-only: no point is highlighted until the user
+  // hovers/presses/drags/focuses. The header then shows that day; when
+  // idle it shows the whole-window total instead of a pinned last point.
+  const highlightedIndex =
+    isChartTooltipVisible(tooltip) && tooltip.index !== null && tooltip.index < n
+      ? tooltip.index
+      : null;
+  const highlighted = highlightedIndex !== null ? (visible[highlightedIndex] ?? null) : null;
+  const highlightedValue = highlighted ? totalAt(highlighted) : null;
+  const headerValue = highlighted ? highlightedValue : windowTotal;
+
   const slotW = n > 0 ? W / n : W;
 
   const togglePlatform = (platform: Platform) => {
@@ -103,9 +120,28 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
     });
   };
 
-  const select = (index: number) => {
-    const point = visible[index];
-    if (point) setSelectedKey(point.key);
+  const indexFromClientX = (clientX: number): number | null => {
+    const wrap = chartWrapRef.current;
+    if (!wrap || n === 0) return null;
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const index = Math.floor(((clientX - rect.left) / rect.width) * n);
+    return Math.min(n - 1, Math.max(0, index));
+  };
+
+  const onChartPointer = (type: "pointerEnter" | "pointerMove" | "pointerDown") => (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    const index = indexFromClientX(event.clientX);
+    if (index === null) return;
+    dispatchTooltip({ type, index, pointerType: toChartPointerType(event.pointerType) });
+    if (type === "pointerDown") {
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        /* capture is a progressive enhancement for touch-drags */
+      }
+    }
   };
 
   const axisIndexes = n === 0 ? [] : [...new Set([0, Math.floor(n / 2), n - 1])];
@@ -164,15 +200,20 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
           <Label>Views by platform</Label>
           <div className="tnum mt-2 flex items-baseline gap-2">
             <span className="text-[26px] leading-none text-[#f2f2f4]">
-              {selectedValue === null ? <span className="text-[16px] text-muted">no data</span> : <OdometerNumber value={selectedValue} />}
+              {headerValue === null ? <span className="text-[16px] text-muted">no data</span> : <OdometerNumber value={headerValue} />}
             </span>
             <span className="text-[11px] text-muted">
-              {onlyPlatform
-                ? `${PLATFORM_LABEL[onlyPlatform]} ${mode === "daily" ? "views that day" : "cumulative views"}`
-                : mode === "daily"
-                  ? "total views that day"
-                  : "total cumulative views"}
-              {selected ? ` · ${selected.labelLong}` : ""}
+              {highlighted
+                ? `${
+                    onlyPlatform
+                      ? `${PLATFORM_LABEL[onlyPlatform]} ${mode === "daily" ? "views that day" : "cumulative views"}`
+                      : mode === "daily"
+                        ? "total views that day"
+                        : "total cumulative views"
+                  } · ${highlighted.labelLong}`
+                : onlyPlatform
+                  ? `${PLATFORM_LABEL[onlyPlatform]} views in window`
+                  : "total views in window"}
             </span>
           </div>
         </div>
@@ -239,17 +280,36 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
       {!hasData || n === 0 ? (
         <p className="py-10 text-center text-[12px] text-muted">No views in this window yet.</p>
       ) : (
-        <div className="relative mt-4">
-          {selected ? (
+        <div
+          ref={chartWrapRef}
+          className="relative mt-4 touch-pan-y"
+          onPointerEnter={onChartPointer("pointerEnter")}
+          onPointerMove={onChartPointer("pointerMove")}
+          onPointerDown={onChartPointer("pointerDown")}
+          onPointerUp={(event) =>
+            dispatchTooltip({ type: "pointerUp", pointerType: toChartPointerType(event.pointerType) })
+          }
+          onPointerCancel={(event) =>
+            dispatchTooltip({ type: "pointerCancel", pointerType: toChartPointerType(event.pointerType) })
+          }
+          onPointerLeave={() => dispatchTooltip({ type: "pointerLeave" })}
+        >
+          {highlighted && highlightedIndex !== null ? (
             <div
+              data-chart-tooltip="true"
               aria-live="polite"
               className="pointer-events-none absolute -top-1 z-10 rounded-lg border border-lime/35 bg-ink px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
               style={{
-                left: `${((selectedIndex + 0.5) / n) * 100}%`,
-                transform: selectedIndex / n < 0.18 ? "translateX(0)" : selectedIndex / n > 0.82 ? "translateX(-100%)" : "translateX(-50%)",
+                left: `${((highlightedIndex + 0.5) / n) * 100}%`,
+                transform:
+                  highlightedIndex / n < 0.18
+                    ? "translateX(0)"
+                    : highlightedIndex / n > 0.82
+                      ? "translateX(-100%)"
+                      : "translateX(-50%)",
               }}
             >
-              <div className="text-[9px] uppercase tracking-[0.12em] text-muted">{selected.labelLong}</div>
+              <div className="text-[9px] uppercase tracking-[0.12em] text-muted">{highlighted.labelLong}</div>
               <div className="mt-1.5 space-y-1">
                 {shownPlatforms.map((platform) => (
                   <div key={platform} className="flex items-center gap-1.5 whitespace-nowrap">
@@ -260,14 +320,14 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
                     />
                     <span className="text-[10px] text-muted">{PLATFORM_LABEL[platform]}</span>
                     <span className="tnum ml-auto pl-3 text-[12px] leading-none text-[#f2f2f4]">
-                      {fmt(valueAt(selected, platform))}
+                      {fmt(valueAt(highlighted, platform))}
                     </span>
                   </div>
                 ))}
                 {shownPlatforms.length > 1 ? (
                   <div className="flex items-center gap-1.5 whitespace-nowrap border-t border-line pt-1">
                     <span className="text-[10px] uppercase tracking-[0.08em] text-muted">Total</span>
-                    <span className="tnum ml-auto pl-3 text-[12px] leading-none text-lime">{fmt(selectedValue)}</span>
+                    <span className="tnum ml-auto pl-3 text-[12px] leading-none text-lime">{fmt(highlightedValue)}</span>
                   </div>
                 ) : null}
               </div>
@@ -278,7 +338,7 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
           <svg
             key={`${mode}-${range}-${shownPlatforms.join("-")}`}
             viewBox={`0 0 ${W} ${H}`}
-            className="chart-fade-in h-auto w-full touch-manipulation"
+            className="chart-fade-in h-auto w-full touch-pan-y"
             role="img"
             aria-label={`Views by platform chart, ${mode} mode over the last ${range} days, showing ${shownPlatforms.map((p) => PLATFORM_LABEL[p]).join(", ")}`}
           >
@@ -304,7 +364,7 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
                         height={barH}
                         rx="2"
                         fill={PLATFORM_COLOR[platform]}
-                        opacity={index === selectedIndex ? 1 : 0.82}
+                        opacity={highlightedIndex === null ? 0.82 : index === highlightedIndex ? 1 : 0.45}
                       />
                     );
                   });
@@ -330,9 +390,9 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
                     />
                   ) : null,
                 )}
-                {selected
+                {highlighted && highlightedIndex !== null
                   ? stackLayers.map((layer) => {
-                      const point = layer.topPts[selectedIndex];
+                      const point = layer.topPts[highlightedIndex];
                       return point ? (
                         <circle
                           key={`sel-${layer.platform}`}
@@ -362,9 +422,8 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
                 aria-label={`${point.labelLong}: ${shownPlatforms
                   .map((platform) => `${PLATFORM_LABEL[platform]} ${fmt(valueAt(point, platform))}`)
                   .join(", ")}${shownPlatforms.length > 1 ? `, Total ${fmt(totalAt(point))}` : ""}, ${mode === "daily" ? "views" : "cumulative views"}`}
-                onPointerEnter={() => select(index)}
-                onPointerDown={() => select(index)}
-                onFocus={() => select(index)}
+                onFocus={() => dispatchTooltip({ type: "focus", index })}
+                onBlur={() => dispatchTooltip({ type: "blur" })}
                 className="cursor-pointer outline-none"
               />
             ))}
@@ -385,7 +444,7 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
       )}
 
       <p className="tnum mt-3 text-[11px] text-muted">
-        {fmt(windowTotal)} views in window · tap a bar or point for the exact day
+        {fmt(windowTotal)} views in window · hover or press a bar for the exact day
       </p>
     </div>
   );

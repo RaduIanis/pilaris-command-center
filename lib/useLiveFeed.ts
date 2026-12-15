@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   LIVE_RECONNECT_THRESHOLD,
   livePollStateAfterFailure,
@@ -22,6 +22,8 @@ export type LiveFeedState = {
   lastFetchedAt: number | null;
   /** Consecutive failed polls since the last success. */
   failures: number;
+  /** Polls immediately (used by the load-error retry button). */
+  retry: () => Promise<void>;
 };
 
 function isLiveFeed(value: unknown): value is LiveFeed {
@@ -47,6 +49,11 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
   const [failures, setFailures] = useState(0);
   const [hidden, setHidden] = useState(false);
   const pollStateRef = useRef<LivePollState>({ failures: 0, lastFetchedAt: null, hasFeed: false });
+  const pollRef = useRef<(() => Promise<void>) | null>(null);
+
+  const retry = useCallback(async () => {
+    await pollRef.current?.();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,6 +119,8 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
       }
     };
 
+    pollRef.current = poll;
+
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         setHidden(true);
@@ -127,6 +136,7 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
 
     return () => {
       cancelled = true;
+      if (pollRef.current === poll) pollRef.current = null;
       clearTimer();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       controller?.abort();
@@ -135,7 +145,7 @@ export function useLiveFeed(intervalMs: number = POLL_INTERVAL_MS): LiveFeedStat
 
   const status: LiveStatus = liveStatusFor({ failures, hasFeed: feed !== null, hidden });
 
-  return { feed, status, lastFetchedAt, failures };
+  return { feed, status, lastFetchedAt, failures, retry };
 }
 
 // Re-exported for callers that only need the threshold value.

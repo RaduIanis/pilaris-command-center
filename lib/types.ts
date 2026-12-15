@@ -31,6 +31,8 @@ export type Clip = {
   rating: number;
   wins: number;
   losses: number;
+  /** Views per channel. `null` means no number has arrived yet. */
+  views_by_platform: Record<Platform, number | null>;
 };
 
 /** Shape accepted by the ingest endpoint. Only `id` is required. */
@@ -48,6 +50,10 @@ export type ClipInput = {
   format?: string | null;
   duration?: number | null;
   music?: string | null;
+  /** Per-channel view counts. Send null to clear one back to "no data yet". */
+  views_tt?: number | null;
+  views_shorts?: number | null;
+  views_ig?: number | null;
 };
 
 export type Metric = {
@@ -62,7 +68,7 @@ export type MetricInput = {
   views: number;
 };
 
-export type CronStatus = "ok" | "failed" | "running";
+export type CronStatus = "ok" | "failed" | "running" | "unknown";
 
 export type CronJob = {
   id: string;

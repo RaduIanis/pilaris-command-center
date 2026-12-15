@@ -13,6 +13,12 @@ import { IconStar } from "./icons";
 type SortMode = "views" | "date";
 type Mode = "grid" | "arena";
 
+const CHANNEL_LABEL: Record<Platform, string> = {
+  tiktok: "TT",
+  youtube: "Shorts",
+  instagram: "IG",
+};
+
 function Stars({
   rating,
   onRate,
@@ -50,6 +56,14 @@ function PlatformBadge({ platform }: { platform: Platform }) {
   );
 }
 
+function channelSummary(clip: Clip): string {
+  const parts = PLATFORMS.flatMap((channel) => {
+    const value = clip.views_by_platform[channel];
+    return value === null ? [] : [`${CHANNEL_LABEL[channel]} ${formatCompact(value)}`];
+  });
+  return parts.length > 0 ? parts.join(" · ") : "no views yet";
+}
+
 function Thumb({ clip, className = "" }: { clip: Clip; className?: string }) {
   return (
     <div className={`relative aspect-[16/9] w-full overflow-hidden bg-[#0e0e12] ${className}`}>
@@ -66,7 +80,9 @@ function Thumb({ clip, className = "" }: { clip: Clip; className?: string }) {
         </div>
       )}
       <div className="absolute left-3 top-3 flex gap-2">
-        <PlatformBadge platform={clip.platform} />
+        {PLATFORMS.filter((platform) => clip.views_by_platform[platform] !== null).map((platform) => (
+          <PlatformBadge key={platform} platform={platform} />
+        ))}
       </div>
       <div className="absolute right-3 top-3 rounded-full border border-line bg-ink px-2 py-[5px] text-[9px] uppercase tracking-[0.1em] text-muted tnum">
         {formatDuration(clip.duration)}
@@ -86,7 +102,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered = clips.filter((clip) => {
-      if (platform !== "all" && clip.platform !== platform) return false;
+      if (platform !== "all" && clip.views_by_platform[platform] === null) return false;
       if (!needle) return true;
       return clip.hook.toLowerCase().includes(needle) || (clip.format ?? "").toLowerCase().includes(needle);
     });
@@ -198,11 +214,19 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
 
           {visible.length === 0 ? (
             <EmptyState
-              title={clips.length === 0 ? "No clips yet" : "Nothing matches this filter"}
+              title={
+                clips.length === 0
+                  ? "No clips yet"
+                  : platform !== "all"
+                    ? `No ${PLATFORM_LABEL[platform]} numbers yet`
+                    : "Nothing matches this filter"
+              }
               hint={
                 clips.length === 0
-                  ? "Send a clips array to /api/ingest. Each clip needs an id, platform and hook."
-                  : "Clear the search or pick another platform to see the rest of the clips."
+                  ? "Send a clips array to /api/ingest. Each clip needs an id and a hook."
+                  : platform !== "all"
+                    ? `No clip has a ${PLATFORM_LABEL[platform]} view count yet. Send views_${platform === "tiktok" ? "tt" : platform === "youtube" ? "shorts" : "ig"} to /api/ingest when the numbers arrive.`
+                    : "Clear the search or pick another channel to see the rest of the clips."
               }
             />
           ) : (
@@ -219,16 +243,37 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                       <span className="tnum text-[20px] leading-none text-lime">
                         {formatCompact(clip.views)}
                       </span>
-                      <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
-                      <span className="tnum ml-auto text-[11px] text-muted">
-                        {formatCompact(clip.likes)} likes
+                      <span className="text-[11px] uppercase tracking-[0.1em] text-muted">
+                        total views
                       </span>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-3 gap-2 border-t border-line pt-3">
+                      {PLATFORMS.map((channel) => {
+                        const value = clip.views_by_platform[channel];
+                        return (
+                          <div key={channel}>
+                            <div className="label text-[9px]">{CHANNEL_LABEL[channel]}</div>
+                            <div
+                              className={`tnum mt-1 text-[13px] ${
+                                value === null ? "text-[11px] text-muted" : "text-soft"
+                              }`}
+                            >
+                              {value === null ? "no data yet" : formatCompact(value)}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
                       <span>{timeAgo(clip.posted_at)}</span>
                       {clip.format ? <span>{clip.format}</span> : null}
-                      <span className="tnum">{clip.wins}W · {clip.losses}L</span>
+                      <span className="tnum">
+                        {clip.wins + clip.losses === 0
+                          ? "no arena votes yet"
+                          : `${clip.wins}W · ${clip.losses}L`}
+                      </span>
                     </div>
 
                     <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
@@ -357,10 +402,16 @@ function Arena({
                     <div className="label mt-1 text-[9px]">views</div>
                   </div>
                   <div className="text-right">
-                    <div className="tnum text-[13px] text-soft">{winRate(clip)}%</div>
-                    <div className="label mt-1 text-[9px]">
-                      {clip.wins}W · {clip.losses}L
-                    </div>
+                    {clip.wins + clip.losses === 0 ? (
+                      <div className="text-[11px] text-muted">No votes yet</div>
+                    ) : (
+                      <>
+                        <div className="tnum text-[13px] text-soft">{winRate(clip)}%</div>
+                        <div className="label mt-1 text-[9px]">
+                          {clip.wins}W · {clip.losses}L
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -369,10 +420,10 @@ function Arena({
         })}
       </div>
 
-      <div className="mt-4 flex items-center gap-3">
-        <Pill tone="muted">{PLATFORM_LABEL[left.platform]}</Pill>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Pill tone="muted">{channelSummary(left)}</Pill>
         <span className="label text-[9px]">vs</span>
-        <Pill tone="muted">{PLATFORM_LABEL[right.platform]}</Pill>
+        <Pill tone="muted">{channelSummary(right)}</Pill>
         <span className="ml-auto text-[11px] text-muted">Win rate updates after each tap</span>
       </div>
     </div>

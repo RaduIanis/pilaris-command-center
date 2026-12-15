@@ -1,8 +1,19 @@
-import { isPlatform, type IngestBody } from "./types";
+import {
+  isPlatform,
+  METRIC_KEYS,
+  normalizePlatform,
+  type AccountInput,
+  type ClipStatInput,
+  type IngestBody,
+  type MetricKey,
+} from "./types";
 
 type ParseResult =
   | { ok: true; body: IngestBody }
   | { ok: false; error: string };
+
+const MAX_THUMB_BYTES = 1_500_000;
+const THUMB_MIMES = ["image/jpeg", "image/png", "image/webp"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -33,6 +44,66 @@ function asNullableString(value: unknown): string | null | undefined {
   return asString(value) ?? undefined;
 }
 
+/** Reads a nullable non-negative integer metric. Returns undefined when the key is absent. */
+function readMetric(entry: Record<string, unknown>, key: MetricKey): number | null | undefined | string {
+  if (entry[key] === undefined) return undefined;
+  if (entry[key] === null) return null;
+  const number = asNumber(entry[key]);
+  if (number === null) return `${key} must be a number or null`;
+  return Math.max(0, Math.round(number));
+}
+
+function parseStats(value: unknown): ClipStatInput[] | string {
+  if (!Array.isArray(value)) return "stats must be an array";
+  const out: ClipStatInput[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) return "each stats entry must be an object";
+    const platform = normalizePlatform(entry.platform);
+    if (!platform) return "stats.platform must be tiktok, shorts or instagram";
+    const stat: ClipStatInput = { platform };
+    let touched = false;
+    for (const key of METRIC_KEYS) {
+      const parsed = readMetric(entry, key);
+      if (typeof parsed === "string") return `stats ${key}: ${parsed}`;
+      if (parsed !== undefined) {
+        stat[key] = parsed;
+        touched = true;
+      }
+    }
+    if (!touched) return `stats ${platform}: send at least one of ${METRIC_KEYS.join(", ")}`;
+    out.push(stat);
+  }
+  return out;
+}
+
+function sniffMime(data: string): string | null {
+  if (data.startsWith("/9j/")) return "image/jpeg";
+  if (data.startsWith("iVBOR")) return "image/png";
+  if (data.startsWith("UklGR")) return "image/webp";
+  return null;
+}
+
+function parseThumbB64(entry: Record<string, unknown>): { url: string } | { error: string } {
+  const raw = entry.thumb_b64;
+  if (typeof raw !== "string" || raw.trim().length === 0) return { error: "thumb_b64 must be a non-empty string" };
+  let mime = typeof entry.thumb_mime === "string" ? entry.thumb_mime.trim().toLowerCase() : "";
+  let data = raw.trim();
+  const prefix = /^data:([a-z0-9.+/-]+);base64,(.*)$/i.exec(data);
+  if (prefix) {
+    mime = (prefix[1] ?? mime).toLowerCase();
+    data = prefix[2] ?? "";
+  }
+  data = data.replace(/\s+/g, "");
+  if (!mime) mime = sniffMime(data) ?? "image/jpeg";
+  if (!(THUMB_MIMES as readonly string[]).includes(mime)) {
+    return { error: "thumb_mime must be image/jpeg, image/png or image/webp" };
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return { error: "thumb_b64 is not valid base64" };
+  const bytes = Math.floor((data.length * 3) / 4);
+  if (bytes > MAX_THUMB_BYTES) return { error: "thumb_b64 is larger than 1.5 MB; downscale it or send thumb_url" };
+  return { url: `data:${mime};base64,${data}` };
+}
+
 function parseClips(value: unknown): IngestBody["clips"] | string {
   if (!Array.isArray(value)) return "clips must be an array";
   const out: NonNullable<IngestBody["clips"]> = [];
@@ -42,8 +113,9 @@ function parseClips(value: unknown): IngestBody["clips"] | string {
     if (!id) return "each clip needs a string id";
     const clip: NonNullable<IngestBody["clips"]>[number] = { id };
     if (entry.platform !== undefined) {
-      if (!isPlatform(entry.platform)) return `clip ${id}: platform must be tiktok, youtube or instagram`;
-      clip.platform = entry.platform;
+      const platform = normalizePlatform(entry.platform);
+      if (!platform) return `clip ${id}: platform must be tiktok, shorts or instagram`;
+      clip.platform = platform;
     }
     if (entry.url !== undefined) clip.url = asNullableString(entry.url);
     if (entry.thumbnail_url !== undefined) clip.thumbnail_url = asNullableString(entry.thumbnail_url);
@@ -68,7 +140,58 @@ function parseClips(value: unknown): IngestBody["clips"] | string {
       if (number === null) return `clip ${id}: ${key} must be a number or null`;
       clip[key] = Math.max(0, Math.round(number));
     }
+    if (entry.stats !== undefined) {
+      const stats = parseStats(entry.stats);
+      if (typeof stats === "string") return `clip ${id}: ${stats}`;
+      clip.stats = stats;
+    }
+    if (entry.thumb_url !== undefined) {
+      if (entry.thumb_url === null || entry.thumb_url === "") {
+        clip.thumb_url = null;
+      } else {
+        const url = asString(entry.thumb_url);
+        if (!url || !/^https?:\/\//i.test(url)) {
+          return `clip ${id}: thumb_url must be an http(s) URL`;
+        }
+        if (url.length > 2000) return `clip ${id}: thumb_url is too long`;
+        clip.thumb_url = url;
+      }
+    }
+    if (entry.thumb_b64 !== undefined) {
+      const parsed = parseThumbB64(entry);
+      if ("error" in parsed) return `clip ${id}: ${parsed.error}`;
+      clip.thumbnail_url = parsed.url;
+    } else if (clip.thumb_url !== undefined) {
+      clip.thumbnail_url = clip.thumb_url;
+    }
     out.push(clip);
+  }
+  return out;
+}
+
+function parseAccounts(value: unknown): IngestBody["accounts"] | string {
+  if (!Array.isArray(value)) return "accounts must be an array";
+  const out: AccountInput[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) return "each account must be an object";
+    const platform = normalizePlatform(entry.platform);
+    if (!platform) return "accounts.platform must be tiktok, shorts or instagram";
+    const account: AccountInput = { platform };
+    let touched = false;
+    for (const key of ["followers", "total_views", "total_likes"] as const) {
+      if (entry[key] === undefined) continue;
+      if (entry[key] === null) {
+        account[key] = null;
+        touched = true;
+        continue;
+      }
+      const number = asNumber(entry[key]);
+      if (number === null) return `accounts ${platform}: ${key} must be a number or null`;
+      account[key] = Math.max(0, Math.round(number));
+      touched = true;
+    }
+    if (!touched) return `accounts ${platform}: send followers, total_views or total_likes`;
+    out.push(account);
   }
   return out;
 }
@@ -132,6 +255,13 @@ export function parseIngestBody(input: unknown): ParseResult {
     touched = true;
   }
 
+  if (input.accounts !== undefined) {
+    const accounts = parseAccounts(input.accounts);
+    if (typeof accounts === "string") return { ok: false, error: accounts };
+    body.accounts = accounts;
+    touched = true;
+  }
+
   if (input.metrics !== undefined) {
     const metrics = parseMetrics(input.metrics);
     if (typeof metrics === "string") return { ok: false, error: metrics };
@@ -184,7 +314,7 @@ export function parseIngestBody(input: unknown): ParseResult {
   if (!touched) {
     return {
       ok: false,
-      error: "nothing to ingest: send clips, metrics, crons, summary, reply or stats",
+      error: "nothing to ingest: send clips, accounts, metrics, crons, summary, reply or stats",
     };
   }
 

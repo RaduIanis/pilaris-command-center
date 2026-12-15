@@ -66,6 +66,10 @@ export type Clip = {
   platform: Platform;
   url: string | null;
   thumbnail_url: string | null;
+  /** Public mp4 URL. When set, the clip card shows a play button and a native player. */
+  video_url: string | null;
+  /** Optional public watch link (YouTube Shorts, TikTok, Instagram). */
+  video_embed_url: string | null;
   hook: string;
   caption: string | null;
   posted_at: string;
@@ -120,6 +124,10 @@ export type ClipInput = {
   /** Base64 image (jpeg, png or webp). Stored as a data URL in thumbnail_url. */
   thumb_b64?: string;
   thumb_mime?: string;
+  /** Public mp4 URL for the in-page player. */
+  video_url?: string | null;
+  /** Optional public watch link (YouTube Shorts, TikTok, Instagram). */
+  video_embed_url?: string | null;
 };
 
 export type Metric = {
@@ -161,13 +169,30 @@ export type Summary = {
   text: string;
 };
 
+export type ChatRole = "owner" | "buffy";
+export type ChatStatus = "pending" | "answered";
+
 export type ChatMessage = {
   id: number;
-  thread_id: string;
-  sender: "owner" | "assistant";
-  text: string;
-  status: string;
+  role: ChatRole;
+  body: string;
   created_at: string;
+  /** An owner message is pending until Buffy replies. Buffy messages are always answered. */
+  status: ChatStatus;
+  answered_at: string | null;
+  /** Id of the owner message this Buffy reply answers. */
+  reply_to: number | null;
+};
+
+export type TaskStatus = "pending" | "done";
+
+export type Task = {
+  id: number;
+  body: string;
+  status: TaskStatus;
+  result: string | null;
+  created_at: string;
+  done_at: string | null;
 };
 
 export type BrandStats = {

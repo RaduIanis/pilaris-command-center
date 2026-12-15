@@ -1,26 +1,26 @@
 import { getStore } from "@/lib/store";
-import { cronToWords } from "@/lib/cron";
+import { cronToWords, resolveNextRun } from "@/lib/cron";
 import { clockTime, shortDate, timeAgo, timeUntil } from "@/lib/format";
-import type { CronJob } from "@/lib/types";
 import { EmptyState, Label, PageHeader, Pill, SectionLabel } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
 
-function statusTone(status: CronJob["status"]): "accent" | "danger" | "neutral" {
-  if (status === "running") return "accent";
-  if (status === "failed") return "danger";
-  return "neutral";
-}
-
 function StatusPill({ status }: { status: string }) {
-  const tone =
-    status === "running" ? "accent" : status === "failed" ? "danger" : "neutral";
+  if (status === "unknown") {
+    return <Pill tone="muted">no data yet</Pill>;
+  }
+  const tone = status === "running" ? "accent" : status === "failed" ? "danger" : "neutral";
   return <Pill tone={tone}>{status}</Pill>;
 }
 
 export default async function SchedulePage() {
   const store = await getStore();
-  const [crons, runs] = await Promise.all([store.listCrons(), store.listRuns(10)]);
+  const [cronsRaw, runs] = await Promise.all([store.listCrons(), store.listRuns(10)]);
+  const now = Date.now();
+  const crons = cronsRaw.map((cron) => ({
+    ...cron,
+    next_run: resolveNextRun(cron, now),
+  }));
   const byId = new Map(crons.map((cron) => [cron.id, cron]));
   const running = crons.filter((cron) => cron.status === "running").length;
 
@@ -63,15 +63,21 @@ export default async function SchedulePage() {
                       <div className="mt-1 font-mono text-[10px] text-muted">{cron.cron}</div>
                     </td>
                     <td className="tnum px-4 py-4 align-top text-[12px] text-soft">
-                      {timeAgo(cron.last_run)}
-                      <div className="mt-1 text-[10px] text-muted">
-                        {cron.last_run ? clockTime(cron.last_run) : "--"}
-                      </div>
+                      {cron.last_run ? (
+                        <>
+                          {timeAgo(cron.last_run)}
+                          <div className="mt-1 text-[10px] text-muted">{clockTime(cron.last_run)}</div>
+                        </>
+                      ) : (
+                        <span className="text-muted">no data yet</span>
+                      )}
                     </td>
                     <td className="tnum px-4 py-4 align-top text-[12px] text-soft">
-                      {timeUntil(cron.next_run)}
+                      {timeUntil(cron.next_run, now)}
                       <div className="mt-1 text-[10px] text-muted">
-                        {cron.next_run ? `${shortDate(cron.next_run)} ${clockTime(cron.next_run)}` : "--"}
+                        {cron.next_run
+                          ? `${shortDate(cron.next_run)} ${clockTime(cron.next_run)}`
+                          : "no data yet"}
                       </div>
                     </td>
                     <td className="px-5 py-4 text-right align-top">
@@ -101,16 +107,20 @@ export default async function SchedulePage() {
                   <div>
                     <Label className="mb-1 text-[9px]">Last run</Label>
                     <div className="tnum text-soft">
-                      {timeAgo(cron.last_run)}
-                      <span className="text-muted">
-                        {cron.last_run ? ` · ${clockTime(cron.last_run)}` : ""}
-                      </span>
+                      {cron.last_run ? (
+                        <>
+                          {timeAgo(cron.last_run)}
+                          <span className="text-muted"> · {clockTime(cron.last_run)}</span>
+                        </>
+                      ) : (
+                        <span className="text-muted">no data yet</span>
+                      )}
                     </div>
                   </div>
                   <div>
                     <Label className="mb-1 text-[9px]">Next run</Label>
                     <div className="tnum text-soft">
-                      {timeUntil(cron.next_run)}
+                      {timeUntil(cron.next_run, now)}
                       <span className="text-muted">
                         {cron.next_run ? ` · ${shortDate(cron.next_run)}` : ""}
                       </span>
@@ -130,8 +140,8 @@ export default async function SchedulePage() {
 
         {runs.length === 0 ? (
           <EmptyState
-            title="No runs recorded"
-            hint="Runs show up here after a job reports back. The seeded demo fills this list until real data arrives."
+            title="No runs recorded yet"
+            hint="Jobs are listed above with their real times. Run results show up here after a job reports them to /api/ingest."
           />
         ) : (
           <ul className="panel divide-y divide-line overflow-hidden">

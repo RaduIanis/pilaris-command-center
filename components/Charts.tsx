@@ -3,12 +3,14 @@
 import { useMemo, useState } from "react";
 import {
   cumulativeSeries,
-  linePoints,
   smoothPath,
+  type CumulativePoint,
   type DailyPoint,
-  type InstagramClipEntry,
+  type TopClipEntry,
 } from "@/lib/chartData";
 import { postedAgeLabel } from "@/lib/format";
+import { formatMetricValue, PLATFORM_BADGE } from "@/lib/stats";
+import { PLATFORM_LABEL, PLATFORMS, type Platform } from "@/lib/types";
 import { OdometerNumber } from "./OdometerNumber";
 import { Label } from "./ui";
 
@@ -18,61 +20,88 @@ const TOP = 12;
 const BASELINE = 146;
 const LABEL_Y = 164;
 
-const LIME = "#d6ff4f";
-const BAR = "#77913a";
-const BAR_DIM = "#46522a";
+const PLATFORM_COLOR: Record<Platform, string> = {
+  tiktok: "#67e8f9",
+  youtube: "#f87171",
+  instagram: "#d6ff4f",
+};
 
 type Mode = "daily" | "cumulative";
 const RANGES = [7, 14, 30] as const;
 
 function fmt(value: number | null): string {
-  return value === null ? "no data" : new Intl.NumberFormat("en").format(value);
+  return value === null ? "—" : new Intl.NumberFormat("en").format(value);
+}
+
+function sumKnown(values: Array<number | null>): number | null {
+  let total: number | null = null;
+  for (const value of values) if (value !== null) total = (total ?? 0) + value;
+  return total;
 }
 
 /**
- * Instagram views chart: daily bars or a cumulative smooth area, over the
- * last 7/14/30 days. Bars, line points and the axis respond to hover, tap
- * and focus — the selected point shows exact numbers in a tooltip and in
- * the header readout. Bars and the area animate in on mount and whenever
- * the mode or range changes (the chart remounts via `key`). Null days have
- * no bar (honest gap); cumulative carries the last known total across them.
+ * All-platform views chart: per-day grouped bars (TikTok / YouTube Shorts /
+ * Instagram side by side) or a stacked cumulative area, over the last
+ * 7/14/30 days. The legend toggles each platform on and off (at least one
+ * platform always stays visible). Bars, stack boundaries and the axis
+ * respond to hover, tap and focus — the selected point shows each visible
+ * platform's exact number, plus the total, in a tooltip and in the header.
+ * Null platform-days have no bar (honest gap); cumulative series carry the
+ * last known total forward until the next known day.
  */
 export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
   const [range, setRange] = useState<number>(14);
   const [mode, setMode] = useState<Mode>("daily");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [visiblePlatforms, setVisiblePlatforms] = useState<Record<Platform, boolean>>({
+    tiktok: true,
+    youtube: true,
+    instagram: true,
+  });
+
+  const shownPlatforms = PLATFORMS.filter((platform) => visiblePlatforms[platform]);
 
   const cumulative = useMemo(() => cumulativeSeries(points), [points]);
   const visible = useMemo(() => cumulative.slice(-range), [cumulative, range]);
-  const values = visible.map((point) => (mode === "daily" ? point.views : point.cumulative));
+
+  const valueAt = (point: CumulativePoint, platform: Platform): number | null =>
+    mode === "daily" ? point.byPlatform[platform].views : point.cumulativeByPlatform[platform];
+
+  const totalAt = (point: CumulativePoint): number | null =>
+    sumKnown(shownPlatforms.map((platform) => valueAt(point, platform)));
+
+  const windowByPlatform = useMemo(() => {
+    const totals: Record<Platform, number | null> = { tiktok: null, youtube: null, instagram: null };
+    for (const platform of PLATFORMS) {
+      totals[platform] = sumKnown(visible.map((point) => point.byPlatform[platform].views));
+    }
+    return totals;
+  }, [visible]);
+
+  const windowTotal = sumKnown(shownPlatforms.map((platform) => windowByPlatform[platform]));
+  const hasData = visible.some((point) => totalAt(point) !== null);
 
   const selectedIndex = (() => {
     const byKey = selectedKey ? visible.findIndex((point) => point.key === selectedKey) : -1;
     if (byKey >= 0) return byKey;
     for (let i = visible.length - 1; i >= 0; i -= 1) {
-      if (values[i] !== null && values[i] !== undefined) return i;
+      if (totalAt(visible[i] as CumulativePoint) !== null) return i;
     }
     return Math.max(0, visible.length - 1);
   })();
 
   const selected = visible[selectedIndex] ?? null;
-  const selectedValue = selected ? values[selectedIndex] ?? null : null;
-  const windowTotal = visible.reduce((sum, point) => sum + (point.views ?? 0), 0);
-  const hasData = values.some((value) => value !== null);
+  const selectedValue = selected ? totalAt(selected) : null;
 
   const n = visible.length;
   const slotW = n > 0 ? W / n : W;
-  const barW = Math.max(3, Math.min(26, slotW * 0.6));
-  const linePts = useMemo(
-    () => linePoints(values, W, BASELINE, 8, TOP),
-    [values],
-  );
-  const knownLine = linePts.filter((point) => point !== null);
-  const linePath = smoothPath(knownLine);
-  const areaPath =
-    linePath && knownLine.length > 0
-      ? `${linePath} L${knownLine[knownLine.length - 1]?.x.toFixed(1)} ${BASELINE} L${knownLine[0]?.x.toFixed(1)} ${BASELINE} Z`
-      : "";
+
+  const togglePlatform = (platform: Platform) => {
+    setVisiblePlatforms((current) => {
+      if (current[platform] && shownPlatforms.length <= 1) return current;
+      return { ...current, [platform]: !current[platform] };
+    });
+  };
 
   const select = (index: number) => {
     const point = visible[index];
@@ -81,17 +110,68 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
 
   const axisIndexes = n === 0 ? [] : [...new Set([0, Math.floor(n / 2), n - 1])];
 
+  // Daily grouped bars: scale against the largest visible platform-day.
+  const dailyMax = Math.max(
+    1,
+    ...visible.flatMap((point) =>
+      shownPlatforms.map((platform) => point.byPlatform[platform].views ?? 0),
+    ),
+  );
+  const barGap = 1.5;
+  const groupW = Math.min(slotW * 0.76, shownPlatforms.length * 14);
+  const barW = Math.max(2, (groupW - barGap * (shownPlatforms.length - 1)) / Math.max(1, shownPlatforms.length));
+
+  // Cumulative stacked area: each visible platform is a layer over the ones below.
+  const stackLayers = (() => {
+    if (mode !== "cumulative" || n === 0) return [];
+    const cumAt = (point: CumulativePoint, platform: Platform) => point.cumulativeByPlatform[platform] ?? 0;
+    const maxStack = Math.max(
+      1,
+      ...visible.map((point) => shownPlatforms.reduce((sum, platform) => sum + cumAt(point, platform), 0)),
+    );
+    const xAt = (index: number) => (n <= 1 ? W / 2 : 8 + (index / (n - 1)) * (W - 16));
+    const yAt = (value: number) => BASELINE - (value / maxStack) * (BASELINE - TOP);
+    return shownPlatforms.map((platform, layerIndex) => {
+      const below = shownPlatforms.slice(0, layerIndex);
+      const topPts = visible.map((point, index) => {
+        const top = below.reduce((sum, p) => sum + cumAt(point, p), 0) + cumAt(point, platform);
+        return { x: xAt(index), y: yAt(top) };
+      });
+      const bottomPts = visible.map((point, index) => {
+        const bottom = below.reduce((sum, p) => sum + cumAt(point, p), 0);
+        return { x: xAt(index), y: yAt(bottom) };
+      });
+      const topPath = smoothPath(topPts);
+      const bottomBack = [...bottomPts]
+        .reverse()
+        .map((point) => `L${point.x.toFixed(1)} ${point.y.toFixed(1)}`)
+        .join(" ");
+      return {
+        platform,
+        topPts,
+        areaPath: topPath ? `${topPath} ${bottomBack} Z` : "",
+        topPath,
+      };
+    });
+  })();
+
+  const onlyPlatform = shownPlatforms.length === 1 ? shownPlatforms[0] : null;
+
   return (
     <div className="panel min-w-0 p-5 md:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <Label>Instagram views</Label>
+          <Label>Views by platform</Label>
           <div className="tnum mt-2 flex items-baseline gap-2">
             <span className="text-[26px] leading-none text-[#f2f2f4]">
               {selectedValue === null ? <span className="text-[16px] text-muted">no data</span> : <OdometerNumber value={selectedValue} />}
             </span>
             <span className="text-[11px] text-muted">
-              {mode === "daily" ? "views that day" : "cumulative views"}
+              {onlyPlatform
+                ? `${PLATFORM_LABEL[onlyPlatform]} ${mode === "daily" ? "views that day" : "cumulative views"}`
+                : mode === "daily"
+                  ? "total views that day"
+                  : "total cumulative views"}
               {selected ? ` · ${selected.labelLong}` : ""}
             </span>
           </div>
@@ -130,82 +210,142 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
         </div>
       </div>
 
+      <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Chart platforms">
+        {PLATFORMS.map((platform) => {
+          const active = visiblePlatforms[platform];
+          return (
+            <button
+              key={platform}
+              type="button"
+              aria-pressed={active}
+              aria-label={`${PLATFORM_LABEL[platform]} ${active ? "shown" : "hidden"} — toggle`}
+              onClick={() => togglePlatform(platform)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-[5px] text-[11px] transition-opacity ${
+                active ? "border-line bg-ink text-soft" : "border-line text-muted opacity-45"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className="h-[8px] w-[8px] shrink-0 rounded-full"
+                style={{ backgroundColor: PLATFORM_COLOR[platform] }}
+              />
+              <span>{PLATFORM_LABEL[platform]}</span>
+              <span className="tnum text-[10px] text-muted">{fmt(windowByPlatform[platform])}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {!hasData || n === 0 ? (
-        <p className="py-10 text-center text-[12px] text-muted">No Instagram views in this window yet.</p>
+        <p className="py-10 text-center text-[12px] text-muted">No views in this window yet.</p>
       ) : (
         <div className="relative mt-4">
           {selected ? (
             <div
               aria-live="polite"
-              className="pointer-events-none absolute -top-1 z-10 whitespace-nowrap rounded-lg border border-lime/35 bg-ink px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
+              className="pointer-events-none absolute -top-1 z-10 rounded-lg border border-lime/35 bg-ink px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
               style={{
                 left: `${((selectedIndex + 0.5) / n) * 100}%`,
                 transform: selectedIndex / n < 0.18 ? "translateX(0)" : selectedIndex / n > 0.82 ? "translateX(-100%)" : "translateX(-50%)",
               }}
             >
               <div className="text-[9px] uppercase tracking-[0.12em] text-muted">{selected.labelLong}</div>
-              <div className="tnum mt-1 text-[13px] leading-none text-[#f2f2f4]">
-                {mode === "daily" ? fmt(selected.views) : fmt(selected.cumulative)}
-                <span className="ml-1 text-[10px] text-muted">{mode === "daily" ? "views" : "total"}</span>
+              <div className="mt-1.5 space-y-1">
+                {shownPlatforms.map((platform) => (
+                  <div key={platform} className="flex items-center gap-1.5 whitespace-nowrap">
+                    <span
+                      aria-hidden="true"
+                      className="h-[7px] w-[7px] shrink-0 rounded-full"
+                      style={{ backgroundColor: PLATFORM_COLOR[platform] }}
+                    />
+                    <span className="text-[10px] text-muted">{PLATFORM_LABEL[platform]}</span>
+                    <span className="tnum ml-auto pl-3 text-[12px] leading-none text-[#f2f2f4]">
+                      {fmt(valueAt(selected, platform))}
+                    </span>
+                  </div>
+                ))}
+                {shownPlatforms.length > 1 ? (
+                  <div className="flex items-center gap-1.5 whitespace-nowrap border-t border-line pt-1">
+                    <span className="text-[10px] uppercase tracking-[0.08em] text-muted">Total</span>
+                    <span className="tnum ml-auto pl-3 text-[12px] leading-none text-lime">{fmt(selectedValue)}</span>
+                  </div>
+                ) : null}
               </div>
-              {mode === "cumulative" ? (
-                <div className="tnum mt-1 text-[10px] text-muted">{fmt(selected.views)} that day</div>
-              ) : null}
+              <div className="tnum mt-1 text-[9px] text-muted">{mode === "daily" ? "views that day" : "cumulative"}</div>
             </div>
           ) : null}
 
           <svg
-            key={`${mode}-${range}`}
+            key={`${mode}-${range}-${shownPlatforms.join("-")}`}
             viewBox={`0 0 ${W} ${H}`}
             className="chart-fade-in h-auto w-full touch-manipulation"
             role="img"
-            aria-label={`Instagram views chart, ${mode} mode over the last ${range} days`}
+            aria-label={`Views by platform chart, ${mode} mode over the last ${range} days, showing ${shownPlatforms.map((p) => PLATFORM_LABEL[p]).join(", ")}`}
           >
-            <defs>
-              <linearGradient id="ig-area-fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={LIME} stopOpacity="0.32" />
-                <stop offset="100%" stopColor={LIME} stopOpacity="0.02" />
-              </linearGradient>
-            </defs>
             <line x1="0" y1={BASELINE + 0.5} x2={W} y2={BASELINE + 0.5} stroke="#22222a" strokeWidth="1" />
 
             {mode === "daily" ? (
               <g>
                 {visible.map((point, index) => {
-                  const value = point.views;
-                  if (value === null) return null;
-                  const max = Math.max(...values.filter((entry): entry is number => entry !== null), 1);
-                  const barH = Math.max(2, (value / max) * (BASELINE - TOP));
-                  const x = index * slotW + (slotW - barW) / 2;
-                  return (
-                    <rect
-                      key={point.key}
-                      className="chart-bar"
-                      style={{ animationDelay: `${index * 35}ms` }}
-                      x={x}
-                      y={BASELINE - barH}
-                      width={barW}
-                      height={barH}
-                      rx="2"
-                      fill={index === selectedIndex ? LIME : index === n - 1 ? BAR : BAR_DIM}
-                      opacity={index === selectedIndex ? 1 : 0.9}
-                    />
-                  );
+                  const groupTotal = shownPlatforms.length * barW + (shownPlatforms.length - 1) * barGap;
+                  const groupStart = index * slotW + slotW / 2 - groupTotal / 2;
+                  return shownPlatforms.map((platform, platformIndex) => {
+                    const value = point.byPlatform[platform].views;
+                    if (value === null) return null;
+                    const barH = Math.max(2, (value / dailyMax) * (BASELINE - TOP));
+                    return (
+                      <rect
+                        key={`${point.key}-${platform}`}
+                        className="chart-bar"
+                        style={{ animationDelay: `${index * 35 + platformIndex * 12}ms` }}
+                        x={groupStart + platformIndex * (barW + barGap)}
+                        y={BASELINE - barH}
+                        width={barW}
+                        height={barH}
+                        rx="2"
+                        fill={PLATFORM_COLOR[platform]}
+                        opacity={index === selectedIndex ? 1 : 0.82}
+                      />
+                    );
+                  });
                 })}
               </g>
             ) : (
               <g>
-                {areaPath ? <path d={areaPath} fill="url(#ig-area-fill)" /> : null}
-                {linePath ? (
-                  <path d={linePath} fill="none" stroke={LIME} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                ) : null}
-                {knownLine.map((point) =>
-                  point.index === selectedIndex ? (
-                    <circle key={point.index} cx={point.x} cy={point.y} r="4.5" fill={LIME} stroke="#0b0b0d" strokeWidth="1.5" />
-                  ) : n <= 14 ? (
-                    <circle key={point.index} cx={point.x} cy={point.y} r="2" fill={LIME} opacity="0.55" />
+                {stackLayers.map((layer) =>
+                  layer.areaPath ? (
+                    <path key={layer.platform} d={layer.areaPath} fill={PLATFORM_COLOR[layer.platform]} opacity="0.45" />
                   ) : null,
                 )}
+                {stackLayers.map((layer) =>
+                  layer.topPath ? (
+                    <path
+                      key={`line-${layer.platform}`}
+                      d={layer.topPath}
+                      fill="none"
+                      stroke={PLATFORM_COLOR[layer.platform]}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  ) : null,
+                )}
+                {selected
+                  ? stackLayers.map((layer) => {
+                      const point = layer.topPts[selectedIndex];
+                      return point ? (
+                        <circle
+                          key={`sel-${layer.platform}`}
+                          cx={point.x}
+                          cy={point.y}
+                          r="4"
+                          fill={PLATFORM_COLOR[layer.platform]}
+                          stroke="#0b0b0d"
+                          strokeWidth="1.5"
+                        />
+                      ) : null;
+                    })
+                  : null}
               </g>
             )}
 
@@ -219,7 +359,9 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
                 fill="transparent"
                 tabIndex={0}
                 role="button"
-                aria-label={`${point.labelLong}: ${fmt(mode === "daily" ? point.views : point.cumulative)} views`}
+                aria-label={`${point.labelLong}: ${shownPlatforms
+                  .map((platform) => `${PLATFORM_LABEL[platform]} ${fmt(valueAt(point, platform))}`)
+                  .join(", ")}${shownPlatforms.length > 1 ? `, Total ${fmt(totalAt(point))}` : ""}, ${mode === "daily" ? "views" : "cumulative views"}`}
                 onPointerEnter={() => select(index)}
                 onPointerDown={() => select(index)}
                 onFocus={() => select(index)}
@@ -250,24 +392,24 @@ export function ViewsChartPanel({ points }: { points: DailyPoint[] }) {
 }
 
 /**
- * Horizontal engagement bars for the top Instagram clips. Tapping a row
- * selects it and shows its exact Instagram numbers underneath; the play
- * button opens the preview player. Bar length is relative to the most
- * engaging clip in the list.
+ * Horizontal engagement bars for the top clips (ranked by total views across
+ * TikTok + Shorts + Instagram). Tapping a row selects it and shows its exact
+ * per-platform numbers underneath; the play button opens the preview player.
+ * Bar length is relative to the most engaging clip in the list.
  */
 export function EngagementBars({
   entries,
   onPlay,
 }: {
-  entries: InstagramClipEntry[];
-  onPlay?: (entry: InstagramClipEntry) => void;
+  entries: TopClipEntry[];
+  onPlay?: (entry: TopClipEntry) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = entries.find((entry) => entry.clip.id === selectedId) ?? entries[0] ?? null;
   const maxEngagement = entries.reduce((max, entry) => Math.max(max, entry.engagement ?? 0), 0);
 
   if (entries.length === 0) {
-    return <p className="py-4 text-[12px] text-muted">No Instagram views yet.</p>;
+    return <p className="py-4 text-[12px] text-muted">No clip views yet.</p>;
   }
 
   return (
@@ -282,7 +424,7 @@ export function EngagementBars({
               type="button"
               onClick={() => setSelectedId(entry.clip.id)}
               aria-pressed={active}
-              aria-label={`${entry.clip.hook}: engagement ${entry.engagement === null ? "no data" : `${(entry.engagement * 100).toFixed(1)}%`}`}
+              aria-label={`${entry.clip.hook}: engagement ${entry.engagement === null ? "no data" : `${(entry.engagement * 100).toFixed(1)}%`}, ${fmt(entry.views)} total views`}
               className={`block w-full rounded-xl border px-3 py-[10px] text-left transition-colors ${
                 active ? "border-lime/45 bg-[#171a10]" : "border-line bg-ink hover:border-[#33333d]"
               }`}
@@ -309,28 +451,31 @@ export function EngagementBars({
       </div>
 
       {selected ? (
-        <div aria-live="polite" className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3">
-          <span className="text-[11px] text-muted">
-            {postedAgeLabel(selected.clip.posted_at)} · Instagram
-          </span>
-          <span className="tnum text-[12px] text-soft">
-            <OdometerNumber value={selected.views} /> views
-          </span>
-          <span className="tnum text-[12px] text-soft">
-            {selected.likes === null ? "—" : <OdometerNumber value={selected.likes} />} likes
-          </span>
-          <span className="tnum text-[12px] text-soft">
-            {selected.comments === null ? "—" : <OdometerNumber value={selected.comments} />} comments
-          </span>
-          {onPlay ? (
-            <button
-              type="button"
-              onClick={() => onPlay(selected)}
-              className="ml-auto rounded-full border border-line px-3 py-[5px] text-[11px] text-muted transition-colors hover:border-lime/50 hover:text-lime"
-            >
-              Play
-            </button>
-          ) : null}
+        <div aria-live="polite" className="mt-3 border-t border-line pt-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="text-[11px] text-muted">{postedAgeLabel(selected.clip.posted_at)} · all platforms</span>
+            <span className="tnum text-[12px] text-soft">
+              <OdometerNumber value={selected.views} /> total views
+            </span>
+            <span className="tnum text-[12px] text-soft">
+              {selected.likes === null ? "—" : <OdometerNumber value={selected.likes} />} likes
+            </span>
+            <span className="tnum text-[12px] text-soft">
+              {selected.comments === null ? "—" : <OdometerNumber value={selected.comments} />} comments
+            </span>
+            {onPlay ? (
+              <button
+                type="button"
+                onClick={() => onPlay(selected)}
+                className="ml-auto rounded-full border border-line px-3 py-[5px] text-[11px] text-muted transition-colors hover:border-lime/50 hover:text-lime"
+              >
+                Play
+              </button>
+            ) : null}
+          </div>
+          <p className="tnum mt-2 text-[11px] text-muted">
+            {PLATFORMS.map((platform) => `${PLATFORM_BADGE[platform]} ${formatMetricValue(selected.viewsByPlatform[platform])}`).join(" · ")}
+          </p>
         </div>
       ) : null}
     </div>

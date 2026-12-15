@@ -1,24 +1,41 @@
 import { addDays, bucketLabel, bucketLabelLong, bucharestDay } from "./periods";
-import { channelRate } from "./stats";
-import type { Clip } from "./types";
+import { clipEngagement, clipSummary, type ClipPlatformRow } from "./stats";
+import { PLATFORMS, type Clip, type Platform } from "./types";
 
 /**
- * Data helpers behind the home charts. Everything is Instagram-only (the
- * numbers the owner reads) and honest about gaps: a day with no Instagram
- * numbers is null ("no data"), never a fake 0 — except cumulative sums,
- * which carry the last known total forward until the next known day.
+ * Data helpers behind the home charts. Everything is all-platform
+ * (TikTok + YouTube Shorts + Instagram) and honest about gaps: a day with
+ * no numbers on a platform is null for that platform ("no data"), never a
+ * fake 0 — except cumulative sums, which carry the last known total
+ * forward until the next known day.
  */
+
+export type DailyPlatformPoint = {
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+};
+
+function emptyDailyPlatform(): DailyPlatformPoint {
+  return { views: null, likes: null, comments: null, shares: null, saves: null };
+}
 
 export type DailyPoint = {
   /** Bucharest day, YYYY-MM-DD. */
   key: string;
   label: string;
   labelLong: string;
-  /** Instagram views of clips posted that day. Null when no clip reported any. */
+  /** Total views across the platforms that reported that day. Null when none did. */
   views: number | null;
   likes: number | null;
   comments: number | null;
-  /** Clips posted that day, whether or not they carry Instagram numbers. */
+  /** Per-platform numbers for the day (TikTok, YouTube Shorts, Instagram). */
+  byPlatform: Record<Platform, DailyPlatformPoint>;
+  /** Convenience view of byPlatform[*].views. */
+  viewsByPlatform: Record<Platform, number | null>;
+  /** Clips posted that day, whether or not they carry numbers. */
   clipsPosted: number;
 };
 
@@ -27,11 +44,18 @@ function addValue(current: number | null, value: number | null): number | null {
   return (current ?? 0) + value;
 }
 
+function sumKnown(values: Array<number | null>): number | null {
+  let total: number | null = null;
+  for (const value of values) if (value !== null) total = (total ?? 0) + value;
+  return total;
+}
+
 /**
- * Instagram views per Bucharest day for the last `days` days ending with the
- * day containing `now`, oldest first. Clips are bucketed by post date.
+ * Views/likes/comments (across all three platforms) per Bucharest day for
+ * the last `days` days ending with the day containing `now`, oldest first.
+ * Clips are bucketed by post date and summed per platform.
  */
-export function dailyInstagramSeries(clips: Clip[], now: Date = new Date(), days = 14): DailyPoint[] {
+export function dailyPlatformSeries(clips: Clip[], now: Date = new Date(), days = 14): DailyPoint[] {
   const count = Math.min(90, Math.max(1, Math.floor(days) || 1));
   const today = bucharestDay(now.toISOString());
   const keys: string[] = [];
@@ -46,6 +70,8 @@ export function dailyInstagramSeries(clips: Clip[], now: Date = new Date(), days
       views: null,
       likes: null,
       comments: null,
+      byPlatform: { tiktok: emptyDailyPlatform(), youtube: emptyDailyPlatform(), instagram: emptyDailyPlatform() },
+      viewsByPlatform: { tiktok: null, youtube: null, instagram: null },
       clipsPosted: 0,
     });
   }
@@ -56,55 +82,84 @@ export function dailyInstagramSeries(clips: Clip[], now: Date = new Date(), days
     const bucket = byKey.get(bucharestDay(clip.posted_at));
     if (!bucket) continue;
     bucket.clipsPosted += 1;
-    const ig = clip.stats.instagram;
-    bucket.views = addValue(bucket.views, ig.views);
-    bucket.likes = addValue(bucket.likes, ig.likes);
-    bucket.comments = addValue(bucket.comments, ig.comments);
+    for (const platform of PLATFORMS) {
+      const metric = clip.stats[platform];
+      const day = bucket.byPlatform[platform];
+      day.views = addValue(day.views, metric.views);
+      day.likes = addValue(day.likes, metric.likes);
+      day.comments = addValue(day.comments, metric.comments);
+      day.shares = addValue(day.shares, metric.shares);
+      day.saves = addValue(day.saves, metric.saves);
+      bucket.viewsByPlatform[platform] = day.views;
+    }
   }
 
-  return keys.map((key) => byKey.get(key) as DailyPoint);
+  const points = keys.map((key) => byKey.get(key) as DailyPoint);
+  for (const point of points) {
+    point.views = sumKnown(PLATFORMS.map((platform) => point.byPlatform[platform].views));
+    point.likes = sumKnown(PLATFORMS.map((platform) => point.byPlatform[platform].likes));
+    point.comments = sumKnown(PLATFORMS.map((platform) => point.byPlatform[platform].comments));
+  }
+  return points;
 }
 
 export type CumulativePoint = DailyPoint & {
-  /** Running sum of known daily views; null until the first known day. */
+  /** Running total across platforms; null until the first known day. */
   cumulative: number | null;
+  /** Running total per platform; null until that platform's first known day. */
+  cumulativeByPlatform: Record<Platform, number | null>;
 };
 
-/** Running Instagram-view total over the points, in order. Unknown days carry the last total. */
+/** Running per-platform (and total) view totals over the points, in order. Unknown days carry the last total. */
 export function cumulativeSeries(points: DailyPoint[]): CumulativePoint[] {
-  let total: number | null = null;
+  const running: Record<Platform, number | null> = { tiktok: null, youtube: null, instagram: null };
   return points.map((point) => {
-    if (point.views !== null) total = (total ?? 0) + point.views;
-    return { ...point, cumulative: total };
+    for (const platform of PLATFORMS) {
+      const views = point.byPlatform?.[platform]?.views ?? null;
+      if (views !== null) running[platform] = (running[platform] ?? 0) + views;
+    }
+    return {
+      ...point,
+      cumulativeByPlatform: { ...running },
+      cumulative: sumKnown(PLATFORMS.map((platform) => running[platform])),
+    };
   });
 }
 
-export type InstagramClipEntry = {
+export type TopClipEntry = {
   clip: Clip;
-  /** Instagram views. Always a known positive number for ranked entries. */
+  /** Total views across all platforms. Always a known positive number for ranked entries. */
   views: number;
   likes: number | null;
   comments: number | null;
-  /** (likes + comments) / views on Instagram, or null when inputs are missing. */
+  /** Cross-platform engagement (likes + comments) / views, or null when missing. */
   engagement: number | null;
+  viewsByPlatform: Record<Platform, number | null>;
+  rows: ClipPlatformRow[];
 };
 
 /**
- * Top clips by Instagram views (descending). Clips without known positive
- * Instagram views never rank. Ties go to the newer post, then the smaller id,
- * so the order is stable between live polls.
+ * Top clips by total views across TikTok + Shorts + Instagram (descending).
+ * Clips without known positive total views never rank. Ties go to the newer
+ * post, then the smaller id, so the order is stable between live polls.
  */
-export function topInstagramClips(clips: Clip[], limit = 5): InstagramClipEntry[] {
-  const entries: InstagramClipEntry[] = [];
+export function topClips(clips: Clip[], limit = 5): TopClipEntry[] {
+  const entries: TopClipEntry[] = [];
   for (const clip of clips) {
-    const ig = clip.stats.instagram;
-    if (ig.views === null || ig.views <= 0) continue;
+    const summary = clipSummary(clip.stats);
+    if (summary.totalViews === null || summary.totalViews <= 0) continue;
     entries.push({
       clip,
-      views: ig.views,
-      likes: ig.likes,
-      comments: ig.comments,
-      engagement: channelRate(ig),
+      views: summary.totalViews,
+      likes: summary.likes,
+      comments: summary.comments,
+      engagement: clipEngagement(clip.stats),
+      viewsByPlatform: {
+        tiktok: clip.stats.tiktok.views,
+        youtube: clip.stats.youtube.views,
+        instagram: clip.stats.instagram.views,
+      },
+      rows: summary.rows,
     });
   }
   entries.sort((a, b) => {

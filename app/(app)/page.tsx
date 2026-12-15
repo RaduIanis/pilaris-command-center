@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * Overview: saved numbers from Postgres render first; the client component
- * then polls /api/live every 15s and overrides the Instagram totals with
+ * then polls /api/live every 15s and overrides the per-channel totals with
  * the live feed. Live items are folded into the saved clips on the client
  * (mergeLiveIntoClips), so the charts, KPI strip and posting timeline
  * include today's clips even before they are ingested into Postgres.

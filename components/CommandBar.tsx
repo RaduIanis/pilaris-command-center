@@ -110,7 +110,7 @@ export function CommandBar({
         id: "action:export",
         group: "Actions",
         label: "Export clips as CSV",
-        hint: "Instagram views, likes, comments, engagement",
+        hint: "TikTok, Shorts and Instagram views, likes, comments, engagement",
         run: () => {
           close();
           window.location.assign("/api/clips/export");

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import type { Clip, ClipReview } from "@/lib/types";
-import { PLATFORMS } from "@/lib/types";
+import { Fragment, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import type { Clip, ClipReview, Platform } from "@/lib/types";
+import { PLATFORM_LABEL, PLATFORMS } from "@/lib/types";
 import { postedAgeLabel, timeAgo } from "@/lib/format";
 import { mergeLiveIntoClips, recentOrder } from "@/lib/liveMerge";
 import { winRate } from "@/lib/overview";
-import { channelRate, hasChannelData } from "@/lib/stats";
+import { clipEngagement, clipSummary, hasChannelData, sumChannel } from "@/lib/stats";
 import { useLiveFeed } from "@/lib/useLiveFeed";
 import { findMediaForClip, hasPlayablePreview, type MediaManifest } from "@/lib/media";
 import { useMediaManifest } from "@/lib/useMediaManifest";
@@ -22,20 +22,17 @@ import { EmptyState, Label, PageHeader, Pill } from "./ui";
 type SortMode = "views" | "engagement" | "date";
 type Mode = "grid" | "arena";
 
-/** Instagram views of one clip (the only channel stats the clips page shows). */
-function igMetric(clip: Clip) {
-  return clip.stats.instagram;
-}
+const METRIC_COLS = [
+  { key: "views", label: "VIEWS" },
+  { key: "likes", label: "LIKES" },
+  { key: "comments", label: "COM" },
+  { key: "shares", label: "SHARES" },
+  { key: "saves", label: "SAVES" },
+] as const;
 
-function StatCell({ label, value, decimals = 0, suffix = "", accent = false }: { label: string; value: number | null; decimals?: number; suffix?: string; accent?: boolean }) {
-  return (
-    <div className="min-w-0">
-      <div className={`tnum truncate text-[13px] leading-none ${value === null ? "text-[11px] text-[#4a4a55]" : accent ? "text-lime" : "text-soft"}`}>
-        {value === null ? "—" : <OdometerNumber value={value} decimals={decimals} suffix={suffix} />}
-      </div>
-      <div className="mt-[5px] truncate text-[8px] uppercase tracking-[0.1em] text-muted">{label}</div>
-    </div>
-  );
+/** Total views of one clip summed over TikTok + Shorts + Instagram. */
+function totalViewsOfClip(clip: Clip): number | null {
+  return sumChannel(clip.stats, "views");
 }
 
 export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
@@ -46,6 +43,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const { feed, status, lastFetchedAt } = useLiveFeed();
   const manifest = useMediaManifest();
   const displayClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
+  const [platform, setPlatform] = useState<"all" | Platform>("all");
   // Recent (newest first) is the landing order: the newest clip is always
   // the first card, on every platform.
   const [sort, setSort] = useState<SortMode>("date");
@@ -82,21 +80,22 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered = displayClips.filter((clip) => {
+      if (platform !== "all" && !hasChannelData(clip.stats[platform])) return false;
       if (!needle) return true;
       return clip.hook.toLowerCase().includes(needle) || (clip.format ?? "").toLowerCase().includes(needle);
     });
     if (sort === "date") return recentOrder(filtered);
     return [...filtered].sort((a, b) => {
       if (sort === "views") {
-        const left = igMetric(a).views ?? -1;
-        const right = igMetric(b).views ?? -1;
+        const left = totalViewsOfClip(a) ?? -1;
+        const right = totalViewsOfClip(b) ?? -1;
         return right - left;
       }
-      const left = channelRate(igMetric(a)) ?? -1;
-      const right = channelRate(igMetric(b)) ?? -1;
+      const left = clipEngagement(a.stats) ?? -1;
+      const right = clipEngagement(b.stats) ?? -1;
       return right - left;
     });
-  }, [displayClips, sort, query]);
+  }, [displayClips, platform, sort, query]);
 
   function reviewSnapshot(clip: Clip) {
     return {
@@ -181,6 +180,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
     return data.review;
   }
 
+  const filters: Array<{ key: "all" | Platform; label: string }> = [
+    { key: "all", label: "All" },
+    ...PLATFORMS.map((platformKey) => ({ key: platformKey, label: PLATFORM_LABEL[platformKey] })),
+  ];
+
   const sortOptions: Array<{ key: SortMode; label: string }> = [
     { key: "views", label: "Views" },
     { key: "engagement", label: "Engagement" },
@@ -193,7 +197,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
         title="Clips"
         meta={
           <>
-            <OdometerNumber value={displayClips.length} /> clips · Instagram
+            <OdometerNumber value={displayClips.length} /> clips · all channels
           </>
         }
         action={
@@ -225,9 +229,24 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       ) : (
         <>
           <div className="mb-5 flex flex-wrap items-center gap-2">
-            <span className="rounded-full border border-lime/50 bg-[#1a1d12] px-3 py-[7px] text-[12px] text-lime">
-              Instagram
-            </span>
+            {filters.map((filter) => {
+              const active = platform === filter.key;
+              return (
+                <button
+                  key={filter.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPlatform(filter.key)}
+                  className={`rounded-full border px-3 py-[7px] text-[12px] transition-colors ${
+                    active
+                      ? "border-lime bg-lime text-ink"
+                      : "border-line text-muted hover:text-soft"
+                  }`}
+                >
+                  {filter.label}
+                </button>
+              );
+            })}
             <div className="ml-auto flex items-center gap-2">
               <span className="label hidden text-[9px] sm:inline">Sort</span>
               {sortOptions.map((option) => (
@@ -258,14 +277,26 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
 
           {visible.length === 0 ? (
             <EmptyState
-              title={displayClips.length === 0 ? "No clips yet" : "Nothing matches"}
-              hint={displayClips.length === 0 ? "Live clips appear here automatically." : "Clear the search to see all clips."}
+              title={
+                displayClips.length === 0
+                  ? "No clips yet"
+                  : platform !== "all"
+                    ? `No ${PLATFORM_LABEL[platform]} data yet`
+                    : "Nothing matches"
+              }
+              hint={
+                displayClips.length === 0
+                  ? "Live clips appear here automatically."
+                  : platform !== "all"
+                    ? `No clip has ${PLATFORM_LABEL[platform]} numbers yet.`
+                    : "Clear the search to see all clips."
+              }
             />
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {visible.map((clip) => {
-                const ig = igMetric(clip);
-                const engagement = channelRate(ig);
+                const summary = clipSummary(clip.stats);
+                const engagement = summary.engagement;
                 const media = findMediaForClip(clip, manifest);
                 return (
                   <article key={clip.id} className="panel overflow-hidden">
@@ -281,16 +312,70 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         {clip.hook}
                       </p>
 
-                      <div className="mt-4 grid grid-cols-4 gap-2 border-t border-line pt-3" aria-label={`Instagram stats for ${clip.hook}`}>
-                        <StatCell label="Views" value={ig.views} accent />
-                        <StatCell label="Likes" value={ig.likes} />
-                        <StatCell label="Comments" value={ig.comments} />
-                        <StatCell
-                          label="Engagement"
-                          value={engagement === null ? null : engagement * 100}
-                          decimals={1}
-                          suffix="%"
-                        />
+                      <div className="mt-3 flex items-end justify-between gap-3">
+                        <div className="flex items-baseline gap-2">
+                          <span className="tnum text-[20px] leading-none text-lime">
+                            {summary.totalViews !== null ? (
+                              <OdometerNumber value={summary.totalViews} />
+                            ) : (
+                              <span className="text-[13px] text-muted">no data</span>
+                            )}
+                          </span>
+                          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">total views</span>
+                        </div>
+                        <div className="text-right">
+                          <div className={`tnum text-[13px] ${engagement === null ? "text-[11px] text-muted" : "text-soft"}`}>
+                            {engagement === null ? (
+                              "no data yet"
+                            ) : (
+                              <OdometerNumber value={engagement * 100} decimals={1} suffix="%" />
+                            )}
+                          </div>
+                          <div className="mt-1 text-[8px] uppercase tracking-[0.14em] text-muted">engagement</div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 border-t border-line pt-3" aria-label={`TikTok, YouTube Shorts and Instagram stats for ${clip.hook}`}>
+                        <div className="grid grid-cols-[64px_repeat(6,minmax(0,1fr))] gap-x-1 pb-2 text-right">
+                          <span className="text-left text-[8px] uppercase tracking-[0.04em] text-muted">Platform</span>
+                          {METRIC_COLS.map((col) => (
+                            <span
+                              key={col.key}
+                              className="whitespace-nowrap text-[8px] uppercase tracking-[0.04em] text-muted"
+                            >
+                              {col.label}
+                            </span>
+                          ))}
+                          <span className="text-[8px] uppercase tracking-[0.04em] text-muted">ENG</span>
+                        </div>
+                        {summary.rows.map((row) => (
+                          <div
+                            key={row.platform}
+                            className="grid grid-cols-[64px_repeat(6,minmax(0,1fr))] items-center gap-x-1 border-t border-line/70 py-[6px] text-right"
+                            aria-label={`${row.label} stats`}
+                          >
+                            <span
+                              className="inline-flex w-fit items-center rounded-full border border-line bg-ink px-1.5 py-[2px] text-left text-[8px] font-medium uppercase tracking-[0.04em] text-soft"
+                              title={row.label}
+                            >
+                              {row.badge}
+                            </span>
+                            {METRIC_COLS.map((col) => {
+                              const value = row[col.key];
+                              return (
+                                <span
+                                  key={col.key}
+                                  className={`tnum text-[11px] ${value === null ? "text-[#4a4a55]" : "text-soft"}`}
+                                >
+                                  {value === null ? "—" : <OdometerNumber value={value} />}
+                                </span>
+                              );
+                            })}
+                            <span className={`tnum text-[11px] ${row.engagement === null ? "text-[#4a4a55]" : "text-soft"}`}>
+                              {row.engagement === null ? "—" : <OdometerNumber value={row.engagement * 100} decimals={1} suffix="%" />}
+                            </span>
+                          </div>
+                        ))}
                       </div>
 
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
@@ -367,6 +452,30 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
         />
       ) : null}
     </div>
+  );
+}
+
+/** Per-platform views of one clip as exact rolling integers (arena pills). */
+function channelSummary(clip: Clip) {
+  const parts = clipSummary(clip.stats).rows.flatMap((row) =>
+    row.views === null
+      ? []
+      : [
+          <Fragment key={row.platform}>
+            {row.badge} <OdometerNumber value={row.views} />
+          </Fragment>,
+        ],
+  );
+  if (parts.length === 0) return "no views yet";
+  return parts.reduce(
+    (acc, part, index) => (
+      <>
+        {acc}
+        {index > 0 ? " · " : null}
+        {part}
+      </>
+    ),
+    <></>,
   );
 }
 
@@ -471,13 +580,13 @@ function Arena({
                 <div className="mt-3 flex items-end justify-between">
                   <div>
                     <div className="tnum text-[26px] leading-none text-lime">
-                      {igMetric(clip).views !== null ? (
-                        <OdometerNumber value={igMetric(clip).views as number} />
+                      {totalViewsOfClip(clip) !== null ? (
+                        <OdometerNumber value={totalViewsOfClip(clip) as number} />
                       ) : (
                         <span className="text-[16px] text-muted">no data</span>
                       )}
                     </div>
-                    <div className="label mt-1 text-[9px]">IG views</div>
+                    <div className="label mt-1 text-[9px]">total views</div>
                   </div>
                   <div className="text-right">
                     {clip.wins + clip.losses === 0 ? (
@@ -501,13 +610,9 @@ function Arena({
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <Pill tone="muted">
-          IG {igMetric(left).views === null ? "—" : <OdometerNumber value={igMetric(left).views as number} />}
-        </Pill>
+        <Pill tone="muted">{channelSummary(left)}</Pill>
         <span className="label text-[9px]">vs</span>
-        <Pill tone="muted">
-          IG {igMetric(right).views === null ? "—" : <OdometerNumber value={igMetric(right).views as number} />}
-        </Pill>
+        <Pill tone="muted">{channelSummary(right)}</Pill>
         <span className="ml-auto text-[11px] text-muted">Win rate updates after each tap</span>
       </div>
     </div>

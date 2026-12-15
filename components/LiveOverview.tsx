@@ -1,13 +1,13 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
-import { conversionRate, latestFunnel } from "@/lib/funnel";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { longDate } from "@/lib/format";
 import { parseBucharestWall } from "@/lib/liveDates";
-import { mergeChannels, mergeLiveIntoClips } from "@/lib/liveMerge";
+import { engagementTotals, mergeChannels, mergeLiveIntoClips, totalViewsOf } from "@/lib/liveMerge";
 import type { ChannelTotals } from "@/lib/overview";
-import { dailyInstagramSeries, topInstagramClips, type InstagramClipEntry } from "@/lib/chartData";
-import type { Clip, FunnelSnapshot, JobRun } from "@/lib/types";
+import { dailyPlatformSeries, topClips, type TopClipEntry } from "@/lib/chartData";
+import { formatMetricValue, PLATFORM_BADGE } from "@/lib/stats";
+import { PLATFORM_LABEL, PLATFORMS, type Clip, type FunnelSnapshot, type JobRun } from "@/lib/types";
 import { useLiveFeed } from "@/lib/useLiveFeed";
 import { findMediaForClip, hasPlayablePreview } from "@/lib/media";
 import { useMediaManifest } from "@/lib/useMediaManifest";
@@ -30,12 +30,14 @@ export type LiveOverviewProps = {
 
 /**
  * Overview body, graph-first: the posting timeline, an exact-number KPI
- * strip, an interactive Instagram views chart (daily bars / cumulative
- * area), the best Instagram clip and engagement bars per top clip.
- * Saved (Postgres) numbers render immediately; the live feed polls every
- * 15s and overrides channels and clips on top of them.
+ * strip (total views across TikTok + YouTube Shorts + Instagram, with the
+ * per-platform breakdown), an interactive all-platform views chart
+ * (grouped daily bars / stacked cumulative area), the best clip overall
+ * and engagement bars for the top clips. Saved (Postgres) numbers render
+ * immediately; the live feed polls every 15s and overrides channels and
+ * clips on top of them.
  */
-export function LiveOverview({ channels, clips, stats, funnel, runs }: LiveOverviewProps) {
+export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps) {
   const { feed, status, lastFetchedAt } = useLiveFeed();
   const manifest = useMediaManifest();
   const [playing, setPlaying] = useState<Clip | null>(null);
@@ -43,13 +45,18 @@ export function LiveOverview({ channels, clips, stats, funnel, runs }: LiveOverv
   const mergedChannels = useMemo(() => mergeChannels(channels, feed), [channels, feed]);
   const mergedClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
 
-  const instagram = mergedChannels.find((channel) => channel.platform === "instagram") ?? null;
-  const dailyPoints = useMemo(() => dailyInstagramSeries(mergedClips, new Date(), 30), [mergedClips]);
-  const todayPoint = dailyPoints[dailyPoints.length - 1] ?? null;
-  const topEntries = useMemo(() => topInstagramClips(mergedClips, 5), [mergedClips]);
-  const best = topEntries[0] ?? null;
+  const channelOf = (platform: (typeof PLATFORMS)[number]) =>
+    mergedChannels.find((channel) => channel.platform === platform) ?? null;
+  const tiktok = channelOf("tiktok");
+  const shorts = channelOf("youtube");
+  const instagram = channelOf("instagram");
+  const { totalViews, hasViews } = useMemo(() => totalViewsOf(mergedChannels), [mergedChannels]);
+  const totals = useMemo(() => engagementTotals(mergedChannels), [mergedChannels]);
 
-  const conversion = conversionRate(latestFunnel(funnel));
+  const dailyPoints = useMemo(() => dailyPlatformSeries(mergedClips, new Date(), 30), [mergedClips]);
+  const todayPoint = dailyPoints[dailyPoints.length - 1] ?? null;
+  const topEntries = useMemo(() => topClips(mergedClips, 5), [mergedClips]);
+  const best = topEntries[0] ?? null;
 
   // Timeline events: merged clips (saved + live synthetics) plus the raw
   // Instagram feed instants, deduplicated on exact time + hook prefix.
@@ -72,19 +79,14 @@ export function LiveOverview({ channels, clips, stats, funnel, runs }: LiveOverv
   }, [mergedClips, feed]);
 
   const kpis: Array<{ label: string; value: number | null; decimals?: number; suffix?: string }> = [
-    { label: "IG views", value: instagram?.views ?? null },
-    { label: "Followers", value: instagram?.followers ?? null },
-    { label: "Today IG", value: todayPoint?.views ?? null },
-    { label: "Likes", value: instagram?.likes ?? null },
-    { label: "Comments", value: instagram?.comments ?? null },
+    { label: "Total views", value: hasViews ? totalViews : null },
+    { label: "TikTok", value: tiktok?.views ?? null },
+    { label: "Shorts", value: shorts?.views ?? null },
+    { label: "Instagram", value: instagram?.views ?? null },
+    { label: "Today", value: todayPoint?.views ?? null },
+    { label: "Likes", value: totals.likes },
     { label: "Users", value: stats.users },
     { label: "Servers", value: stats.servers },
-    {
-      label: "Conversion",
-      value: conversion === null ? null : conversion * 100,
-      decimals: 1,
-      suffix: "%",
-    },
   ];
 
   return (
@@ -97,15 +99,23 @@ export function LiveOverview({ channels, clips, stats, funnel, runs }: LiveOverv
 
       <PostingTimeline events={slotEvents} runs={runs} />
 
-      <section className="mt-4 grid grid-cols-4 gap-2 lg:grid-cols-8" aria-label="Key numbers">
-        {kpis.map((kpi) => (
-          <div key={kpi.label} className="panel min-w-0 px-2 py-3 md:px-3">
-            <div className="label leading-[1.15]" style={{ fontSize: 8, letterSpacing: "0.08em" }}>{kpi.label}</div>
-            <div className={`tnum mt-2 truncate leading-none ${kpi.value === null ? "text-[13px] text-muted" : "text-[15px] text-[#f2f2f4] md:text-[17px]"}`}>
-              {kpi.value === null ? "—" : <OdometerNumber value={kpi.value} decimals={kpi.decimals ?? 0} suffix={kpi.suffix ?? ""} />}
+      <section aria-label="Key numbers">
+        <div className="mt-4 grid grid-cols-4 gap-2 lg:grid-cols-8">
+          {kpis.map((kpi) => (
+            <div key={kpi.label} className="panel min-w-0 px-2 py-3 md:px-3">
+              <div className="label leading-[1.15]" style={{ fontSize: 8, letterSpacing: "0.08em" }}>{kpi.label}</div>
+              <div className={`tnum mt-2 truncate leading-none ${kpi.value === null ? "text-[13px] text-muted" : "text-[15px] text-[#f2f2f4] md:text-[17px]"}`}>
+                {kpi.value === null ? "—" : <OdometerNumber value={kpi.value} decimals={kpi.decimals ?? 0} suffix={kpi.suffix ?? ""} />}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
+        <p className="tnum mt-2 text-[11px] text-muted">
+          Today by platform: TikTok {formatMetricValue(todayPoint?.viewsByPlatform.tiktok ?? null)} · Shorts{" "}
+          {formatMetricValue(todayPoint?.viewsByPlatform.youtube ?? null)} · Instagram{" "}
+          {formatMetricValue(todayPoint?.viewsByPlatform.instagram ?? null)} · Instagram followers{" "}
+          {formatMetricValue(instagram?.followers ?? null)}
+        </p>
       </section>
 
       <section className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
@@ -113,12 +123,12 @@ export function LiveOverview({ channels, clips, stats, funnel, runs }: LiveOverv
 
         <div className="min-w-0 space-y-4">
           <div className="panel p-5 md:p-6">
-            <Label>Best on Instagram</Label>
+            <Label>Best clip</Label>
             {best ? (
               <BestClip entry={best} onPlay={() => setPlaying(best.clip)} manifest={manifest} />
             ) : (
               <div className="mt-4">
-                <EmptyState title="No Instagram views yet" hint="Clips with Instagram numbers show up here." />
+                <EmptyState title="No clip views yet" hint="Clips with TikTok, Shorts or Instagram numbers show up here." />
               </div>
             )}
           </div>
@@ -147,7 +157,7 @@ function BestClip({
   manifest,
   onPlay,
 }: {
-  entry: InstagramClipEntry;
+  entry: TopClipEntry;
   manifest: ReturnType<typeof useMediaManifest>;
   onPlay: () => void;
 }) {
@@ -170,8 +180,22 @@ function BestClip({
           <span className="text-[22px] leading-none text-lime">
             <OdometerNumber value={entry.views} />
           </span>
-          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">IG views</span>
+          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">total views</span>
         </div>
+        <p className="tnum mt-2 text-[11px] text-muted">
+          {PLATFORMS.map((platform, index) => (
+            <Fragment key={platform}>
+              {index > 0 ? " · " : null}
+              {PLATFORM_BADGE[platform]}{" "}
+              {entry.viewsByPlatform[platform] === null ? (
+                "—"
+              ) : (
+                <OdometerNumber value={entry.viewsByPlatform[platform] as number} />
+              )}
+              <span className="sr-only">({PLATFORM_LABEL[platform]})</span>
+            </Fragment>
+          ))}
+        </p>
         <div className="tnum mt-2 text-[12px] text-muted">
           {engagement} engagement
         </div>

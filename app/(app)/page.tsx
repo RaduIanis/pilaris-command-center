@@ -14,12 +14,15 @@ export const dynamic = "force-dynamic";
  */
 export default async function OverviewPage() {
   const store = await getStore();
-  const [clips, stats, runs, accounts, funnel] = await Promise.all([
+  const [clips, stats, runs, accounts, funnel, consoleSnapshot, consoleHistory, discord] = await Promise.all([
     store.listClips(),
     store.getStats(),
     store.listRuns(100),
     store.getAccountStats(),
     store.listFunnel(),
+    store.getConsole(),
+    store.listConsoleHistory(),
+    store.getDiscord(),
   ]);
 
   // Channel totals only; jobs/summaries no longer render on the overview.
@@ -32,6 +35,9 @@ export default async function OverviewPage() {
       stats={data.stats}
       funnel={funnel}
       runs={runs}
+      consoleSnapshot={consoleSnapshot}
+      consoleHistory={consoleHistory}
+      discord={discord}
     />
   );
 }

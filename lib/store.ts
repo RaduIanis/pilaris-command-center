@@ -5,7 +5,9 @@ import type {
   Clip,
   ClipReview,
   ClipReviewInput,
+  ConsoleSnapshot,
   CronJob,
+  DiscordSnapshot,
   FunnelSnapshot,
   IngestBody,
   JobRun,
@@ -27,6 +29,8 @@ export type IngestReport = {
   reply: { id: number } | null;
   stats: boolean;
   funnel: "created" | "updated" | null;
+  console: boolean;
+  discord: boolean;
 };
 
 export type AccountStatsMap = Record<Platform, AccountStats | null>;
@@ -53,6 +57,12 @@ export interface Store {
   getAccountStats(): Promise<AccountStatsMap>;
   /** All funnel snapshots, oldest first. */
   listFunnel(): Promise<FunnelSnapshot[]>;
+  /** Latest live console snapshot, or null when no VPS push has landed yet. */
+  getConsole(): Promise<ConsoleSnapshot | null>;
+  /** Hourly console history (latest snapshot per hour), oldest first. */
+  listConsoleHistory(): Promise<ConsoleSnapshot[]>;
+  /** Latest Discord snapshot, or null when no VPS push has landed yet. */
+  getDiscord(): Promise<DiscordSnapshot | null>;
   /** All chat messages newer than afterId, oldest first. */
   listChat(afterId: number): Promise<ChatMessage[]>;
   /** Owner message with status pending. */

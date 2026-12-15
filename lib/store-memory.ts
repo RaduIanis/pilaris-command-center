@@ -10,6 +10,8 @@ import {
 import type { AccountStatsMap, ReplyResult, Store, TaskResult } from "./store";
 import { bucharestToday } from "./format";
 import { mergeReview } from "./reviews";
+import { hourlyConsoleHistory } from "./console";
+import { cloneDiscordSnapshot, mergeDiscordSnapshot } from "./discord";
 import type {
   AccountStats,
   BrandStats,
@@ -18,7 +20,9 @@ import type {
   ClipInput,
   ClipReview,
   ClipStatInput,
+  ConsoleSnapshot,
   CronJob,
+  DiscordSnapshot,
   FunnelSnapshot,
   IngestBody,
   JobRun,
@@ -122,7 +126,15 @@ export function createMemoryStore(): Store {
   let crons: CronJob[] = [];
   let runs: JobRun[] = [];
   let summaries: Summary[] = [];
-  let stats: BrandStats = { users: null, servers: null, updated_at: new Date().toISOString() };
+  let stats: BrandStats = {
+    users: null,
+    servers: null,
+    players: null,
+    source: null,
+    updated_at: new Date().toISOString(),
+  };
+  let consoleSnapshots: ConsoleSnapshot[] = [];
+  let discordSnapshot: DiscordSnapshot | null = null;
   let chat: ChatMessage[] = [];
   let chatId = 1;
   let tasks: Task[] = [];
@@ -169,6 +181,8 @@ export function createMemoryStore(): Store {
       accounts = { tiktok: null, youtube: null, instagram: null };
       funnelSnapshots = [];
       reviews = [];
+      consoleSnapshots = [];
+      discordSnapshot = null;
     },
 
     async listClips() {
@@ -235,6 +249,25 @@ export function createMemoryStore(): Store {
       return funnelSnapshots
         .map((snapshot) => ({ ...snapshot }))
         .sort((a, b) => a.date.localeCompare(b.date));
+    },
+
+    async getConsole() {
+      const latest = consoleSnapshots[consoleSnapshots.length - 1];
+      return latest ? { ...latest } : null;
+    },
+
+    async listConsoleHistory() {
+      return hourlyConsoleHistory(consoleSnapshots).map((point) => ({
+        users: point.users,
+        servers: point.servers,
+        players: point.players,
+        captured_at: point.captured_at,
+        updated_at: point.captured_at,
+      }));
+    },
+
+    async getDiscord() {
+      return discordSnapshot ? cloneDiscordSnapshot(discordSnapshot) : null;
     },
 
     async listChat(afterId) {
@@ -364,6 +397,8 @@ export function createMemoryStore(): Store {
         reply: null as { id: number } | null,
         stats: false,
         funnel: null as "created" | "updated" | null,
+        console: false,
+        discord: false,
       };
 
       for (const input of body.clips ?? []) {
@@ -479,6 +514,37 @@ export function createMemoryStore(): Store {
         if (body.stats.servers !== undefined) stats.servers = body.stats.servers;
         stats.updated_at = new Date().toISOString();
         report.stats = true;
+      }
+
+      if (body.console) {
+        const capturedAt = body.console.captured_at ?? new Date().toISOString();
+        const previous = consoleSnapshots[consoleSnapshots.length - 1] ?? null;
+        const snapshot: ConsoleSnapshot = {
+          users: body.console.users ?? previous?.users ?? stats.users,
+          servers: body.console.servers ?? previous?.servers ?? stats.servers,
+          players:
+            body.console.players !== undefined
+              ? body.console.players
+              : (previous?.players ?? stats.players ?? null),
+          captured_at: capturedAt,
+          updated_at: capturedAt,
+        };
+        consoleSnapshots.push(snapshot);
+        if (body.console.users !== undefined) stats.users = body.console.users;
+        if (body.console.servers !== undefined) stats.servers = body.console.servers;
+        if (body.console.players !== undefined) stats.players = body.console.players;
+        stats.source = "console";
+        stats.updated_at = capturedAt;
+        report.console = true;
+      }
+
+      if (body.discord) {
+        discordSnapshot = mergeDiscordSnapshot(
+          discordSnapshot,
+          body.discord,
+          new Date().toISOString(),
+        );
+        report.discord = true;
       }
 
       if (body.funnel) {

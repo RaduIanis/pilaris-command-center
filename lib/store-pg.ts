@@ -12,6 +12,7 @@ import {
 import { bucharestToday } from "./format";
 import type { AccountStatsMap, IngestReport, ReplyResult, Store, TaskResult } from "./store";
 import { mergeReview } from "./reviews";
+import { cloneDiscordSnapshot, mergeDiscordSnapshot } from "./discord";
 import type {
   AccountStats,
   BrandStats,
@@ -20,7 +21,11 @@ import type {
   Clip,
   ClipReview,
   ClipStatInput,
+  ConsoleSnapshot,
   CronJob,
+  DiscordDay,
+  DiscordRecentEvent,
+  DiscordSnapshot,
   FunnelSnapshot,
   IngestBody,
   JobRun,
@@ -119,7 +124,28 @@ type DbTask = {
   done_at: Date | null;
 };
 type DbRun = { id: string; cron_id: string; status: string; output: string; ran_at: Date };
-type DbStats = { users: number; servers: number; updated_at: Date };
+type DbStats = {
+  users: number;
+  servers: number;
+  players: number | null;
+  source: string | null;
+  updated_at: Date;
+};
+type DbConsole = {
+  users: number | null;
+  servers: number | null;
+  players: number | null;
+  captured_at: Date;
+};
+type DbDiscord = {
+  members: number | null;
+  joins_today: number | null;
+  leaves_today: number | null;
+  net_today: number | null;
+  series: string;
+  recent_events: string;
+  updated_at: Date;
+};
 type DbFunnel = {
   date: string;
   users_total: number;
@@ -503,17 +529,114 @@ export function createPgStore(): Store {
 
     async getStats() {
       const result = await pool().query<DbStats>(
-        "select users, servers, updated_at from brand_stats where id = 'main'",
+        "select users, servers, players, source, updated_at from brand_stats where id = 'main'",
       );
       const row = result.rows[0];
       if (!row) {
-        return { users: null, servers: null, updated_at: new Date().toISOString() };
+        return {
+          users: null,
+          servers: null,
+          players: null,
+          source: null,
+          updated_at: new Date().toISOString(),
+        };
       }
       return {
         users: row.users,
         servers: row.servers,
+        players: row.players ?? null,
+        source: row.source ?? null,
         updated_at: row.updated_at.toISOString(),
       };
+    },
+
+    async getConsole(): Promise<ConsoleSnapshot | null> {
+      const result = await pool().query<DbConsole>(
+        "select users, servers, players, captured_at from console_snapshots order by captured_at desc, id desc limit 1",
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      const captured = row.captured_at.toISOString();
+      return {
+        users: row.users,
+        servers: row.servers,
+        players: row.players,
+        captured_at: captured,
+        updated_at: captured,
+      };
+    },
+
+    async listConsoleHistory(): Promise<ConsoleSnapshot[]> {
+      // Latest snapshot per hour, oldest first (last 168 hours).
+      const result = await pool().query<DbConsole>(
+        `select users, servers, players, captured_at from (
+           select users, servers, players, captured_at,
+                  row_number() over (partition by date_trunc('hour', captured_at) order by captured_at desc, id desc) as rn
+           from console_snapshots
+         ) hourly where rn = 1 order by captured_at asc`,
+      );
+      return result.rows.slice(-168).map((row) => {
+        const captured = row.captured_at.toISOString();
+        return {
+          users: row.users,
+          servers: row.servers,
+          players: row.players,
+          captured_at: captured,
+          updated_at: captured,
+        };
+      });
+    },
+
+    async getDiscord(): Promise<DiscordSnapshot | null> {
+      const result = await pool().query<DbDiscord>(
+        "select members, joins_today, leaves_today, net_today, series, recent_events, updated_at from discord_stats where id = 'main'",
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      let days: DiscordDay[] = [];
+      let recent: DiscordRecentEvent[] = [];
+      try {
+        const parsed = JSON.parse(row.series) as unknown;
+        if (Array.isArray(parsed)) {
+          days = parsed.flatMap((day) =>
+            day && typeof day === "object" && "date" in day && "joins" in day && "leaves" in day
+              ? [
+                  {
+                    date: String((day as DiscordDay).date),
+                    joins: Number((day as DiscordDay).joins) || 0,
+                    leaves: Number((day as DiscordDay).leaves) || 0,
+                  },
+                ]
+              : [],
+          );
+        }
+      } catch {
+        days = [];
+      }
+      try {
+        const parsed = JSON.parse(row.recent_events) as unknown;
+        if (Array.isArray(parsed)) {
+          recent = parsed.flatMap((event) => {
+            if (!event || typeof event !== "object") return [];
+            const e = event as DiscordRecentEvent;
+            return e.username && (e.event === "join" || e.event === "leave") && e.at
+              ? [{ username: String(e.username), event: e.event, at: String(e.at) }]
+              : [];
+          });
+        }
+      } catch {
+        recent = [];
+      }
+      const snapshot: DiscordSnapshot = {
+        members: row.members,
+        joins_today: row.joins_today,
+        leaves_today: row.leaves_today,
+        net_today: row.net_today,
+        days,
+        recent_events: recent,
+        updated_at: row.updated_at.toISOString(),
+      };
+      return cloneDiscordSnapshot(snapshot);
     },
 
     async getAccountStats(): Promise<AccountStatsMap> {
@@ -761,6 +884,8 @@ export function createPgStore(): Store {
         reply: null,
         stats: false,
         funnel: null,
+        console: false,
+        discord: false,
       };
 
       for (const clip of body.clips ?? []) {
@@ -866,6 +991,72 @@ export function createPgStore(): Store {
           [users, servers, body.stats.users !== undefined, body.stats.servers !== undefined],
         );
         report.stats = true;
+      }
+
+      if (body.console) {
+        const capturedAt = body.console.captured_at ? new Date(body.console.captured_at) : new Date();
+        await pool().query(
+          "insert into console_snapshots (users, servers, players, captured_at) values ($1, $2, $3, $4)",
+          [
+            body.console.users ?? null,
+            body.console.servers ?? null,
+            body.console.players ?? null,
+            capturedAt,
+          ],
+        );
+        await pool().query(
+          `insert into brand_stats (id, users, servers, players, source, updated_at)
+           values ('main', coalesce($1, 0), coalesce($2, 0), $3, 'console', $4)
+           on conflict (id) do update set
+             users = case when $5 then excluded.users else brand_stats.users end,
+             servers = case when $6 then excluded.servers else brand_stats.servers end,
+             players = case when $7 then excluded.players else brand_stats.players end,
+             source = 'console',
+             updated_at = $4`,
+          [
+            body.console.users ?? null,
+            body.console.servers ?? null,
+            body.console.players ?? null,
+            capturedAt,
+            body.console.users !== undefined,
+            body.console.servers !== undefined,
+            body.console.players !== undefined,
+          ],
+        );
+        report.console = true;
+      }
+
+      if (body.discord) {
+        const previous = await store.getDiscord();
+        const merged = mergeDiscordSnapshot(previous, body.discord, new Date().toISOString());
+        await pool().query(
+          `insert into discord_stats (id, members, joins_today, leaves_today, net_today, series, recent_events, updated_at)
+           values ('main', $1, $2, $3, $4, $5, $6, now())
+           on conflict (id) do update set
+             members = excluded.members,
+             joins_today = excluded.joins_today,
+             leaves_today = excluded.leaves_today,
+             net_today = excluded.net_today,
+             series = excluded.series,
+             recent_events = excluded.recent_events,
+             updated_at = now()`,
+          [
+            merged.members,
+            merged.joins_today,
+            merged.leaves_today,
+            merged.net_today,
+            JSON.stringify(merged.days),
+            JSON.stringify(merged.recent_events),
+          ],
+        );
+        for (const day of merged.days) {
+          await pool().query(
+            `insert into discord_daily (date, joins, leaves) values ($1, $2, $3)
+             on conflict (date) do update set joins = excluded.joins, leaves = excluded.leaves, updated_at = now()`,
+            [day.date, day.joins, day.leaves],
+          );
+        }
+        report.discord = true;
       }
 
       if (body.funnel) {

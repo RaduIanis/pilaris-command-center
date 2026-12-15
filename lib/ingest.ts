@@ -1,5 +1,7 @@
 import { bucharestToday } from "./format";
 import { validateFunnelInput } from "./funnel";
+import { validateConsoleInput } from "./console";
+import { validateDiscordInput } from "./discord";
 import {
   isPlatform,
   METRIC_KEYS,
@@ -331,10 +333,25 @@ export function parseIngestBody(input: unknown): ParseResult {
     touched = true;
   }
 
+  if (input.console !== undefined) {
+    const consoleResult = validateConsoleInput(input.console);
+    if (!consoleResult.ok) return { ok: false, error: `console: ${consoleResult.error}` };
+    body.console = consoleResult.console;
+    touched = true;
+  }
+
+  if (input.discord !== undefined) {
+    const discordResult = validateDiscordInput(input.discord, bucharestToday());
+    if (!discordResult.ok) return { ok: false, error: `discord: ${discordResult.error}` };
+    body.discord = discordResult.discord;
+    touched = true;
+  }
+
   if (!touched) {
     return {
       ok: false,
-      error: "nothing to ingest: send clips, accounts, metrics, crons, summary, reply, stats or funnel",
+      error:
+        "nothing to ingest: send clips, accounts, metrics, crons, summary, reply, stats, funnel, console or discord",
     };
   }
 

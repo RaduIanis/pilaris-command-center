@@ -39,7 +39,12 @@ export type Overview = {
   bestHook: string | null;
   summaries: Summary[];
   jobs: { scheduled: number; running: number; failed: number; hasRunData: boolean };
-  stats: { users: number | null; servers: number | null };
+  stats: {
+    users: number | null;
+    servers: number | null;
+    players: number | null;
+    updated_at: string;
+  };
 };
 
 type Sums = Partial<Record<keyof PlatformMetric, number | null>>;
@@ -133,7 +138,12 @@ export function buildOverview(
       failed: crons.filter((cron) => cron.status === "failed").length,
       hasRunData,
     },
-    stats: { users: brand.users, servers: brand.servers },
+    stats: {
+      users: brand.users,
+      servers: brand.servers,
+      players: brand.players ?? null,
+      updated_at: brand.updated_at,
+    },
   };
 }
 

@@ -251,5 +251,7 @@ export function seedMessages(): Array<Omit<ChatMessage, "id">> {
 }
 
 export function seedStats(): BrandStats {
-  return { users: 60, servers: 17, updated_at: new Date().toISOString() };
+  // Legacy fallback only: live console pushes (ingest `console`) replace
+  // these numbers as soon as the VPS push lands.
+  return { users: 60, servers: 17, players: null, source: null, updated_at: new Date().toISOString() };
 }

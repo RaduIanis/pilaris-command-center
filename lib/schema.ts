@@ -150,6 +150,43 @@ create table if not exists brand_stats (
   updated_at timestamptz not null default now()
 );
 
+-- Live console players/source pushed from the VPS (null = not obtainable yet).
+alter table brand_stats add column if not exists players integer;
+alter table brand_stats add column if not exists source text;
+
+-- Every live console push (every 2 minutes from the VPS). The hourly
+-- history chart buckets these to the latest snapshot per hour.
+create table if not exists console_snapshots (
+  id bigserial primary key,
+  users integer,
+  servers integer,
+  players integer,
+  captured_at timestamptz not null default now()
+);
+
+create index if not exists console_snapshots_captured_idx on console_snapshots (captured_at desc);
+
+-- Latest Discord snapshot pushed from the VPS bot database.
+-- series/recent_events are JSON text (validated by lib/discord.ts on ingest).
+create table if not exists discord_stats (
+  id text primary key,
+  members integer,
+  joins_today integer,
+  leaves_today integer,
+  net_today integer,
+  series text not null default '[]',
+  recent_events text not null default '[]',
+  updated_at timestamptz not null default now()
+);
+
+-- Per-day Discord joins/leaves (last 14 days are upserted on every push).
+create table if not exists discord_daily (
+  date date primary key,
+  joins integer not null default 0,
+  leaves integer not null default 0,
+  updated_at timestamptz not null default now()
+);
+
 -- Daily conversion-funnel snapshots (accounts -> accounts with a server).
 -- One row per date; ingest upserts by date.
 create table if not exists funnel_snapshots (

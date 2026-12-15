@@ -60,6 +60,8 @@ The body accepts any subset of the keys below. Upserts are idempotent by id:
 - `reply` - `{ "text": "..." }`, optional `thread_id`: adds a Buffy message to the chat thread and attaches it to the oldest pending owner message, if there is one.
 - `stats` - `{ "users": 412, "servers": 86 }` (Pilaris brand stats shown on the overview)
 - `funnel` - one daily conversion snapshot: `{ "users_total": 120, "users_with_server": 34, "servers_total": 41, "date": "2026-12-15" }`. `date` is optional (`YYYY-MM-DD`, defaults to today, Europe/Bucharest). All three counts are required non-negative integers, and `users_with_server` may not exceed `users_total`. Snapshots are upserted by date (one row per day; re-sending a date updates it), so sending the same day twice is safe. The overview shows the latest snapshot's conversion (`users_with_server / users_total`) plus a trend line from the history. Validation errors return `400` with `funnel: ...` and write nothing.
+- `console` - live Pterodactyl panel numbers pushed from the VPS every 2 minutes (`scripts/console_push.sh`, root cron): `{ "users": 82, "servers": 31, "players": null, "captured_at": "2026-12-15T19:00:00Z" }`. `users`/`servers`/`players` are non-negative integers (`players` also accepts the `hosted_players` alias and may be `null` when player counts are not obtainable); at least one real count is required. `captured_at` is optional (defaults to ingest time). Every push updates `brand_stats` (so the KPI strip is live) and appends a `console_snapshots` row; the overview shows the latest snapshot with an "updated Xs ago" label and an hourly history chart (latest snapshot per hour), falling back to the saved brand stats with a "not connected yet" note when no push has landed. Validation errors return `400` with `console: ...`.
+- `discord` - Discord join/leave tracking pushed from the VPS bot database: `{ "members": 65, "joins_today": 3, "leaves_today": 1, "days": [{ "date": "2026-12-15", "joins": 3, "leaves": 1 }], "recent_events": [{ "username": "ana", "event": "join", "at": "2026-12-15T09:00:00Z" }] }`. Counts are non-negative integers (`member_count` is accepted for `members`; `net_today` may be negative and is derived as `joins_today - leaves_today` when both are sent). `days` (alias `series`) holds real `YYYY-MM-DD` dates and is normalized to the last 14 days ending today (Europe/Bucharest), missing days as 0. `recent_events` (aliases `recent`/`events`) entries need `username`, `event` (`join` | `leave`) and an `at` timestamp; they are stored newest-first, max 10. Partial pushes merge into the previous snapshot (absent fields keep their old values). Validation errors return `400` with `discord: ...`.
 
 Only the fields you send are written. For an existing clip, the rating is never changed by ingest.
 
@@ -77,7 +79,9 @@ The response is a small report:
     "summary": null,
     "reply": null,
     "stats": false,
-    "funnel": null
+    "funnel": null,
+    "console": false,
+    "discord": false
   }
 }
 ```
@@ -121,6 +125,10 @@ The clip card shows the image in a 16:9 frame with `object-cover`, so the centre
 - Clips: every clip card shows total views (the sum across TikTok + YouTube Shorts + Instagram) and cross-platform engagement, plus a per-platform table (TT / YT Shorts / IG rows: views, likes, comments, shares, saves, engagement % = (likes + comments) / views on that platform; exact rolling odometer numbers, `—` when a platform has no data). The gallery polls the live feed every 15s, opens sorted by Recent (newest first), filters by platform (All / TikTok / YouTube Shorts / Instagram), and can sort by total Views or Engagement; search matches the hook or format. Each card keeps the real thumbnail with a playable preview, Copy hook/caption buttons, a quick overall star rating and a Review button opening the detailed per-clip review drawer (see "Clip reviews" below); both work for live-only clips, not just saved ones. The arena toggle still pits two clips head to head (total views plus the per-platform split shown). Per-platform rows and totals come from `clipSummary` / `platformTotals` in `lib/stats.ts`.
 - Posting timeline (`lib/schedule.ts`, `components/PostingTimeline.tsx`): video slots at 10:15, 13:05 and 19:40 Bucharest (one batch to TikTok + YouTube Shorts + Instagram) and smaller reddit slots at 10:25, 12:25 and 17:25. A video slot is completed when a clip posted today (from the live feed `taken_at` in Europe/Bucharest, or a saved clip) exists at/after the slot time minus 10 minutes and before the next video slot; reddit slots complete the same way from saved job runs whose cron_id mentions "reddit" (otherwise they are informational). Inside the 25-minute posting window an unmatched slot spins ("posting") and its segment highlights; completed dots glow. Tapping a dot shows its time, channels and the completed clip's hook. The now marker updates every minute.
 - A dash (—) always means "no data yet"; zero is only shown when a real zero was sent.
+
+## Console + Discord push (VPS)
+
+`scripts/console_push.sh` runs on the panel VPS as root cron every 2 minutes (`/etc/cron.d/pilaris-console-push`, log `/var/log/console_push.log`). It reads `count(*)` from `panel.users`/`panel.servers` over the local MySQL socket (never exposed publicly), reads the Discord bot's SQLite (`discord_member_events` joins/leaves today + last 14 days + 10 recent events, and `discord_guild_stats.members`) from a read-only copy of `pilaris.db`, and POSTs one `{console, discord}` payload to `/api/ingest` with the `INGEST_TOKEN` from `/home/ubuntu/console_push.env` (mode 600, not in this repo). The overview's CONSOLE card shows the live users/servers with an "updated Xs ago" label plus an hourly history chart; the DISCORD card shows members, joins/leaves/net today, a 14-day joins-vs-leaves bar chart (tooltip only on hover/press/focus) and recent events. The bot (`src/database/schema.js` in the Pterodactyl server) creates `discord_member_events`/`discord_guild_stats` with `CREATE TABLE IF NOT EXISTS` and records joins/leaves plus `member.guild.memberCount` in `guildMemberAdd`/`guildMemberRemove` (seeded on ready), so tracking survives restarts.
 
 ## Live data
 
@@ -318,10 +326,20 @@ clip_reviews (clip_key text pk, clip_id text, title text, platform text,
 
 job_runs (id bigserial pk, cron_id text, status text, output text, ran_at timestamptz)
 
-brand_stats (id text pk, users int, servers int, updated_at timestamptz)
+brand_stats (id text pk, users int, servers int, players int, source text,
+             updated_at timestamptz)
 
 funnel_snapshots (date date pk, users_total int, users_with_server int,
                    servers_total int, updated_at timestamptz)
+
+console_snapshots (id bigserial pk, users int, servers int, players int,
+                   captured_at timestamptz)
+
+discord_stats (id text pk, members int, joins_today int, leaves_today int,
+               net_today int, series text, recent_events text,
+               updated_at timestamptz)
+
+discord_daily (date date pk, joins int, leaves int, updated_at timestamptz)
 ```
 
 In `clip_platform_stats`, a `NULL` metric means "no data yet". Platform values are `tiktok`, `youtube` and `instagram` (`shorts` on ingest maps to `youtube`). The legacy columns `clips.tt_views`, `shorts_views` and `ig_views` are kept in sync from this table, so old readers still work.

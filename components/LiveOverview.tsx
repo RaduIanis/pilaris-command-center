@@ -7,7 +7,18 @@ import { engagementTotals, mergeChannels, mergeLiveIntoClips, totalViewsOf } fro
 import type { ChannelTotals } from "@/lib/overview";
 import { dailyPlatformSeries, topClips, type TopClipEntry } from "@/lib/chartData";
 import { formatMetricValue, PLATFORM_BADGE } from "@/lib/stats";
-import { PLATFORM_LABEL, PLATFORMS, type Clip, type FunnelSnapshot, type JobRun } from "@/lib/types";
+import {
+  PLATFORM_LABEL,
+  PLATFORMS,
+  type Clip,
+  type ConsoleSnapshot,
+  type DiscordSnapshot,
+  type FunnelSnapshot,
+  type JobRun,
+} from "@/lib/types";
+import { consoleUpdatedLabel, resolveConsoleDisplay } from "@/lib/console";
+import { ConsolePanel } from "./ConsolePanel";
+import { DiscordPanel } from "./DiscordPanel";
 import { dashboardLoadState } from "@/lib/loading";
 import { useLiveFeed } from "@/lib/useLiveFeed";
 import { findMediaForClip, hasPlayablePreview } from "@/lib/media";
@@ -25,9 +36,17 @@ import type { SlotEvent } from "@/lib/schedule";
 export type LiveOverviewProps = {
   channels: ChannelTotals[];
   clips: Clip[];
-  stats: { users: number | null; servers: number | null };
+  stats: {
+    users: number | null;
+    servers: number | null;
+    players?: number | null;
+    updated_at?: string;
+  };
   funnel: FunnelSnapshot[];
   runs: JobRun[];
+  consoleSnapshot?: ConsoleSnapshot | null;
+  consoleHistory?: ConsoleSnapshot[];
+  discord?: DiscordSnapshot | null;
 };
 
 /**
@@ -39,7 +58,28 @@ export type LiveOverviewProps = {
  * only skeleton shapes render — no saved numbers, zeros or placeholders.
  * The live feed then polls every 15s and overrides channels and clips.
  */
-export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps) {
+export function LiveOverview({
+  channels,
+  clips,
+  stats,
+  runs,
+  consoleSnapshot = null,
+  consoleHistory = [],
+  discord = null,
+}: LiveOverviewProps) {
+  const consoleDisplay = useMemo(
+    () =>
+      resolveConsoleDisplay(
+        {
+          users: stats.users,
+          servers: stats.servers,
+          players: stats.players ?? null,
+          updated_at: stats.updated_at ?? consoleSnapshot?.updated_at ?? new Date(0).toISOString(),
+        },
+        consoleSnapshot,
+      ),
+    [stats, consoleSnapshot],
+  );
   const { feed, status, lastFetchedAt, failures, retry } = useLiveFeed();
   const manifest = useMediaManifest();
   const [playing, setPlaying] = useState<Clip | null>(null);
@@ -100,8 +140,8 @@ export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps
     { label: "Instagram", value: instagram?.views ?? null },
     { label: "Today", value: todayPoint?.views ?? null },
     { label: "Likes", value: totals.likes },
-    { label: "Users", value: stats.users },
-    { label: "Servers", value: stats.servers },
+    { label: "Users", value: consoleDisplay.users },
+    { label: "Servers", value: consoleDisplay.servers },
   ];
 
   return (
@@ -137,6 +177,17 @@ export function LiveOverview({ channels, clips, stats, runs }: LiveOverviewProps
           {formatMetricValue(todayPoint?.viewsByPlatform.instagram ?? null)} · Instagram followers{" "}
           {formatMetricValue(instagram?.followers ?? null)}
         </p>
+        <p className="tnum mt-1 text-[11px] text-muted">
+          Console: {consoleDisplay.live ? consoleUpdatedLabel(consoleDisplay.updated_at) : "not connected yet — showing saved stats"}
+        </p>
+      </section>
+
+      <section
+        aria-label="Console and Discord"
+        className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]"
+      >
+        <DiscordPanel discord={discord} />
+        <ConsolePanel display={consoleDisplay} history={consoleHistory} />
       </section>
 
       <section className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
@@ -265,6 +316,38 @@ function OverviewSkeleton() {
             </div>
           </div>
         </div>
+      </section>
+
+      <section
+        className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]"
+        aria-hidden="true"
+      >
+        {[0, 1].map((panel) => (
+          <div key={panel} className="panel min-w-0 p-5 md:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <SkeletonBar className="h-[11px] w-[6rem]" />
+              <SkeletonBar className="h-[11px] w-[5rem]" />
+            </div>
+            <div className="mt-4 grid grid-cols-4 gap-2">
+              {Array.from({ length: 4 }, (_, index) => (
+                <div key={index} className="min-w-0">
+                  <SkeletonBar className="h-[8px] w-3/4" />
+                  <SkeletonBar className="mt-2 h-[15px] w-4/5" />
+                </div>
+              ))}
+            </div>
+            <div className="mt-4 flex h-[128px] items-end gap-[3px]">
+              {barHeights.map((height, index) => (
+                <span
+                  key={index}
+                  className="skeleton-shimmer min-w-0 flex-1 rounded-t-[2px]"
+                  style={{ height: `${height}%` }}
+                />
+              ))}
+            </div>
+            <SkeletonBar className="mt-3 h-[11px] w-1/2" />
+          </div>
+        ))}
       </section>
     </div>
   );

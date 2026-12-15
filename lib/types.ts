@@ -199,7 +199,76 @@ export type Task = {
 export type BrandStats = {
   users: number | null;
   servers: number | null;
+  /** Hosted players when the console push can obtain them, otherwise null/absent. */
+  players?: number | null;
+  /** Where the numbers came from (e.g. "console"), or null for legacy stats. */
+  source?: string | null;
   updated_at: string;
+};
+
+/** Live Pterodactyl panel numbers pushed from the VPS every 2 minutes. */
+export type ConsoleSnapshot = {
+  users: number | null;
+  servers: number | null;
+  players: number | null;
+  /** ISO time the VPS captured these numbers. */
+  captured_at: string;
+  updated_at: string;
+};
+
+/** Shape accepted by ingest for `console`. Any subset; at least one count required. */
+export type ConsoleInput = {
+  users?: number;
+  servers?: number;
+  players?: number | null;
+  captured_at?: string;
+};
+
+/** One hourly point of console history (latest snapshot in that hour). */
+export type ConsoleHourlyPoint = {
+  /** Hour bucket key, YYYY-MM-DDTHH (UTC). */
+  hour: string;
+  captured_at: string;
+  users: number | null;
+  servers: number | null;
+  players: number | null;
+};
+
+export type DiscordEventKind = "join" | "leave";
+
+export type DiscordDay = {
+  date: string;
+  joins: number;
+  leaves: number;
+};
+
+export type DiscordRecentEvent = {
+  username: string;
+  event: DiscordEventKind;
+  /** ISO timestamp of the join/leave. */
+  at: string;
+};
+
+/** Latest Discord snapshot stored by the dashboard. Every count is null until pushed. */
+export type DiscordSnapshot = {
+  members: number | null;
+  joins_today: number | null;
+  leaves_today: number | null;
+  net_today: number | null;
+  /** Last 14 days, oldest first (filled by discordSeries when ingested). */
+  days: DiscordDay[];
+  recent_events: DiscordRecentEvent[];
+  updated_at: string;
+};
+
+/** Shape accepted by ingest for `discord`. Any subset; at least one field required. */
+export type DiscordInput = {
+  members?: number | null;
+  joins_today?: number;
+  leaves_today?: number;
+  net_today?: number;
+  days?: DiscordDay[];
+  recent_events?: DiscordRecentEvent[];
 };
 
 /** Account-level numbers per channel. Every field is nullable. */
@@ -303,4 +372,6 @@ export type IngestBody = {
   reply?: { thread_id?: string; text: string };
   stats?: { users?: number; servers?: number };
   funnel?: FunnelInput;
+  console?: ConsoleInput;
+  discord?: DiscordInput;
 };

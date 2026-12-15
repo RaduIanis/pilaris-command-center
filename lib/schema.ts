@@ -14,9 +14,17 @@ create table if not exists clips (
   duration integer,
   music text,
   rating integer,
+  tt_views integer,
+  shorts_views integer,
+  ig_views integer,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Per-channel view counts. null means no number has arrived yet.
+alter table clips add column if not exists tt_views integer;
+alter table clips add column if not exists shorts_views integer;
+alter table clips add column if not exists ig_views integer;
 
 create table if not exists metrics (
   date date not null,

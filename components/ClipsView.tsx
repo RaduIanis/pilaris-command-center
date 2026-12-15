@@ -237,7 +237,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                           <div className={`tnum text-[13px] ${engagement === null ? "text-[11px] text-muted" : "text-soft"}`}>
                             {engagement === null ? "no data yet" : formatRate(engagement)}
                           </div>
-                          <div className="label mt-1 text-[8px]">engagement</div>
+                          <div className="mt-1 text-[8px] uppercase tracking-[0.14em] text-muted">engagement</div>
                         </div>
                       </div>
 
@@ -245,11 +245,14 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         <div className="grid grid-cols-[42px_repeat(6,minmax(0,1fr))] gap-x-1 pb-2 text-right">
                           <span />
                           {METRIC_COLS.map((col) => (
-                            <span key={col.key} className="label whitespace-nowrap text-[7px]">
+                            <span
+                              key={col.key}
+                              className="whitespace-nowrap text-[8px] uppercase tracking-[0.04em] text-muted"
+                            >
                               {col.label}
                             </span>
                           ))}
-                          <span className="label text-[7px]">ENG</span>
+                          <span className="text-[8px] uppercase tracking-[0.04em] text-muted">ENG</span>
                         </div>
                         {PLATFORMS.map((channel) => {
                           const metric = clip.stats[channel];

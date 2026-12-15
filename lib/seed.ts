@@ -10,289 +10,246 @@ import type {
 
 type SeededClip = ClipInput & { rating: number | null };
 
-function hoursAgo(hours: number, now = Date.now()): string {
-  return new Date(now - hours * 3600_000).toISOString();
+/** Bucharest wall-clock time (UTC+2 in December) to ISO. */
+function bucharestIso(local: string): string {
+  return new Date(`${local}:00+02:00`).toISOString();
 }
 
-function daysAgo(days: number, now = Date.now()): string {
-  const date = new Date(now);
-  date.setUTCDate(date.getUTCDate() - days);
-  return date.toISOString().slice(0, 10);
-}
-
-function atUtcHour(daysOffset: number, hour: number, minute = 0): string {
-  const date = new Date();
-  date.setUTCDate(date.getUTCDate() + daysOffset);
-  date.setUTCHours(hour, minute, 0, 0);
-  return date.toISOString();
-}
-
+/**
+ * Real data as reported on 2026-12-15 05:50, Bucharest time.
+ * Every clip was posted on TikTok, YouTube Shorts and Instagram.
+ * Instagram view numbers do not exist yet and stay null.
+ */
 export function seedClips(): SeededClip[] {
   return [
     {
-      id: "clip_float_base",
+      id: "clip_2026-12-14_1022",
       platform: "tiktok",
-      url: "https://www.tiktok.com/@pilaris/video/float-base",
-      thumbnail_url: "/thumbs/floating-base.svg",
-      hook: "I built a floating base with 200 blocks of glass",
-      caption: "Part 1 of the sky island series. Spawn tour next.",
-      posted_at: hoursAgo(5),
-      views: 84200,
-      likes: 12400,
-      comments: 486,
-      format: "Build timelapse",
-      duration: 34,
-      music: "C418 - Sweden (slowed)",
-      rating: 5,
-    },
-    {
-      id: "clip_redstone_door",
-      platform: "tiktok",
-      url: "https://www.tiktok.com/@pilaris/video/redstone-door",
-      thumbnail_url: "/thumbs/redstone-room.svg",
-      hook: "This redstone door fooled 40 players",
-      caption: "Hidden entrance on the survival server.",
-      posted_at: hoursAgo(21),
-      views: 51200,
-      likes: 8100,
-      comments: 322,
-      format: "Redstone",
-      duration: 27,
-      music: "phaneron - night drive",
-      rating: 4,
-    },
-    {
-      id: "clip_spawn_tour",
-      platform: "youtube",
-      url: "https://www.youtube.com/shorts/pilaris-spawn",
-      thumbnail_url: "/thumbs/spawn-tower.svg",
-      hook: "Pilaris spawn in 60 seconds",
-      caption: "A quick walk through the new hub.",
-      posted_at: hoursAgo(46),
-      views: 21400,
-      likes: 1900,
-      comments: 118,
-      format: "Server tour",
-      duration: 58,
-      music: "origami - rain",
-      rating: 4,
-    },
-    {
-      id: "clip_pvp_duel",
-      platform: "instagram",
-      url: "https://www.instagram.com/reel/pilaris-duel",
-      thumbnail_url: "/thumbs/pvp-duel.svg",
-      hook: "PvP duel, no armor, one sword",
-      caption: "Netherite only. Winner keeps the base.",
-      posted_at: hoursAgo(72),
-      views: 12800,
-      likes: 1450,
-      comments: 96,
-      format: "PvP",
-      duration: 22,
-      music: "lofi - block party",
+      url: null,
+      thumbnail_url: null,
+      hook: "aternos: 4 hours queue / pilaris: you are in",
+      caption: null,
+      posted_at: bucharestIso("2026-12-14T10:22"),
+      format: "ArchivoBlack+mc2",
+      duration: 12,
+      music: null,
+      views_tt: 320,
+      views_shorts: null,
+      views_ig: null,
       rating: null,
     },
     {
-      id: "clip_hide_players",
-      platform: "youtube",
-      url: "https://www.youtube.com/shorts/pilaris-hide",
-      thumbnail_url: "/thumbs/night-village.svg",
-      hook: "How we hide 300 players in one world",
-      caption: "The server split explained in 47 seconds.",
-      posted_at: hoursAgo(97),
-      views: 9800,
-      likes: 740,
-      comments: 61,
-      format: "Explainer",
-      duration: 47,
-      music: "ambient - caves",
+      id: "clip_2026-12-14_1311",
+      platform: "tiktok",
+      url: null,
+      thumbnail_url: null,
+      hook: "aternos puts you behind 200 players / zero queue",
+      caption: null,
+      posted_at: bucharestIso("2026-12-14T13:11"),
+      format: "Anton+shad",
+      duration: 10,
+      music: null,
+      views_tt: 313,
+      views_shorts: 1000,
+      views_ig: null,
       rating: null,
     },
     {
-      id: "clip_rate_spawn",
+      id: "clip_2026-12-14_1625",
       platform: "tiktok",
-      url: "https://www.tiktok.com/@pilaris/video/rate-spawn",
-      thumbnail_url: "/thumbs/spawn-tower.svg",
-      hook: "A 15-year-old runs this server. Rate the spawn.",
-      caption: "Be honest in the comments.",
-      posted_at: hoursAgo(140),
-      views: 43600,
-      likes: 6300,
-      comments: 702,
-      format: "Community",
-      duration: 19,
-      music: "C418 - Sweden",
-      rating: 3,
+      url: null,
+      thumbnail_url: null,
+      hook: "9 pm the boys are on / aternos went to sleep",
+      caption: null,
+      posted_at: bucharestIso("2026-12-14T16:25"),
+      format: "story+ArchivoBlack",
+      duration: 8,
+      music: null,
+      views_tt: 581,
+      views_shorts: 432,
+      views_ig: null,
+      rating: null,
+    },
+    {
+      id: "clip_2026-12-14_1950",
+      platform: "tiktok",
+      url: null,
+      thumbnail_url: null,
+      hook: "2 am they built a base without you",
+      caption: null,
+      posted_at: bucharestIso("2026-12-14T19:50"),
+      format: "meme-Anton+shad",
+      duration: 8,
+      music: null,
+      views_tt: 199,
+      views_shorts: 232,
+      views_ig: null,
+      rating: null,
+    },
+    {
+      id: "clip_2026-12-13_1920",
+      platform: "tiktok",
+      url: null,
+      thumbnail_url: null,
+      hook: "everything free. no card, no ads, no queue",
+      caption: null,
+      posted_at: bucharestIso("2026-12-13T19:20"),
+      format: "v15",
+      duration: 12,
+      music: null,
+      views_tt: 612,
+      views_shorts: 83,
+      views_ig: null,
+      rating: null,
+    },
+    {
+      id: "clip_2026-12-13_1321",
+      platform: "tiktok",
+      url: null,
+      thumbnail_url: null,
+      hook: "aternos vs pilaris: 4 hours queue vs instant",
+      caption: null,
+      posted_at: bucharestIso("2026-12-13T13:21"),
+      format: "v15",
+      duration: 12,
+      music: null,
+      views_tt: 543,
+      views_shorts: 1002,
+      views_ig: null,
+      rating: null,
+    },
+    {
+      id: "clip_2026-12-12_1945",
+      platform: "tiktok",
+      url: null,
+      thumbnail_url: null,
+      hook: "your server died at 2 am? ours didn't",
+      caption: null,
+      posted_at: bucharestIso("2026-12-12T19:45"),
+      format: "v15",
+      duration: 8,
+      music: null,
+      views_tt: 680,
+      views_shorts: 1200,
+      views_ig: null,
+      rating: null,
     },
   ];
 }
 
+/**
+ * Daily view totals by post date, taken from performance.csv.
+ * Instagram has no numbers yet, so it has no rows.
+ */
 export function seedMetrics(): Metric[] {
-  const rows: Array<[Metric["platform"], number[]]> = [
-    ["tiktok", [6120, 7480, 8230, 9050, 11240, 9840, 12480]],
-    ["youtube", [2100, 2640, 2980, 3410, 3890, 4310, 3940]],
-    ["instagram", [640, 820, 980, 1180, 1360, 1420, 1870]],
+  return [
+    { date: "2026-12-12", platform: "tiktok", views: 680 },
+    { date: "2026-12-12", platform: "youtube", views: 1200 },
+    { date: "2026-12-13", platform: "tiktok", views: 1155 },
+    { date: "2026-12-13", platform: "youtube", views: 1085 },
+    { date: "2026-12-14", platform: "tiktok", views: 1413 },
+    { date: "2026-12-14", platform: "youtube", views: 1664 },
   ];
-  const out: Metric[] = [];
-  for (const [platform, series] of rows) {
-    series.forEach((views, index) => {
-      out.push({ date: daysAgo(6 - index), platform, views });
-    });
-  }
-  return out;
 }
 
+/** Real scheduled jobs. All times are Europe/Bucharest. No run history yet. */
 export function seedCrons(): CronInput[] {
+  const unknown = { last_run: null, next_run: null, status: "unknown" as const };
   return [
     {
-      id: "clip-publisher",
-      name: "Clip publisher",
-      cron: "0 */4 * * *",
-      label: "Publish queued clips to every channel",
-      last_run: hoursAgo(2),
-      next_run: atUtcHour(0, 20),
-      status: "ok",
+      id: "trend-check",
+      name: "Trend check + clip plan",
+      cron: "45 8 * * *",
+      label: "Check trends and plan the clips for the day",
+      ...unknown,
     },
     {
-      id: "metrics-sync",
-      name: "Metrics sync",
-      cron: "*/30 * * * *",
-      label: "Pull views, likes and comments",
-      last_run: hoursAgo(0.3),
-      next_run: new Date(Date.now() + 23 * 60_000).toISOString(),
-      status: "ok",
+      id: "clip-post-1015",
+      name: "Clip post",
+      cron: "15 10 * * *",
+      label: "Post a clip to TikTok, Shorts and Instagram",
+      ...unknown,
     },
     {
-      id: "render-queue",
-      name: "Render queue",
-      cron: "*/15 * * * *",
-      label: "Render vertical cuts and thumbnails",
-      last_run: hoursAgo(0.05),
-      next_run: new Date(Date.now() + 12 * 60_000).toISOString(),
-      status: "running",
+      id: "clip-post-1305",
+      name: "Clip post",
+      cron: "5 13 * * *",
+      label: "Post a clip to TikTok, Shorts and Instagram",
+      ...unknown,
     },
     {
-      id: "daily-note",
-      name: "Daily note",
-      cron: "0 21 * * *",
-      label: "Write the end-of-day summary",
-      last_run: hoursAgo(17),
-      next_run: atUtcHour(1, 21),
-      status: "ok",
+      id: "clip-post-1620",
+      name: "Clip post",
+      cron: "20 16 * * *",
+      label: "Post a clip to TikTok, Shorts and Instagram",
+      ...unknown,
     },
     {
-      id: "night-backup",
-      name: "Night backup",
-      cron: "0 3 * * *",
-      label: "Backup worlds and the database",
-      last_run: hoursAgo(15),
-      next_run: atUtcHour(1, 3),
-      status: "failed",
+      id: "clip-post-1940",
+      name: "Clip post",
+      cron: "40 19 * * *",
+      label: "Post a clip to TikTok, Shorts and Instagram",
+      ...unknown,
+    },
+    {
+      id: "ig-post-2020",
+      name: "Instagram post",
+      cron: "20 20 * * *",
+      label: "Post the clip to Instagram only",
+      ...unknown,
+    },
+    {
+      id: "stats-sync",
+      name: "TikTok + Shorts stats",
+      cron: "35 22 * * *",
+      label: "Pull TikTok and Shorts view counts",
+      ...unknown,
+    },
+    {
+      id: "daily-analysis",
+      name: "Daily clip analysis",
+      cron: "45 22 * * *",
+      label: "Write the daily note and update the playbook",
+      ...unknown,
+    },
+    {
+      id: "reddit-pilaris",
+      name: "Reddit Pilaris",
+      cron: "25 12 * * *",
+      label: "Daily replies on Reddit",
+      ...unknown,
+    },
+    {
+      id: "users-oracle",
+      name: "Pilaris users + Oracle A1",
+      cron: "*/20 * * * *",
+      label: "Refresh Pilaris user and server counts, Oracle A1",
+      ...unknown,
     },
   ];
 }
 
 export function seedRuns(): Array<Omit<JobRun, "id">> {
-  return [
-    {
-      cron_id: "render-queue",
-      status: "running",
-      output: "Rendering clip_sky_part2, 3 of 5 segments ready",
-      ran_at: hoursAgo(0.05),
-    },
-    {
-      cron_id: "metrics-sync",
-      status: "ok",
-      output: "Updated 3 platforms, +2,140 views since last sync",
-      ran_at: hoursAgo(0.3),
-    },
-    {
-      cron_id: "clip-publisher",
-      status: "ok",
-      output: "Published clip_redstone_door to TikTok at 18:00",
-      ran_at: hoursAgo(2),
-    },
-    {
-      cron_id: "night-backup",
-      status: "failed",
-      output: "World archive upload failed: storage quota reached",
-      ran_at: hoursAgo(15),
-    },
-    {
-      cron_id: "daily-note",
-      status: "ok",
-      output: "Wrote the summary for yesterday, 4 sources read",
-      ran_at: hoursAgo(17),
-    },
-    {
-      cron_id: "clip-publisher",
-      status: "ok",
-      output: "Published clip_spawn_tour to Shorts, 21.4k views so far",
-      ran_at: hoursAgo(23),
-    },
-    {
-      cron_id: "metrics-sync",
-      status: "ok",
-      output: "Updated 3 platforms, +1,860 views since last sync",
-      ran_at: hoursAgo(24),
-    },
-    {
-      cron_id: "render-queue",
-      status: "ok",
-      output: "Rendered 4 vertical cuts for the sky island series",
-      ran_at: hoursAgo(26),
-    },
-  ];
+  return [];
+}
+
+export function seedVotes(): Array<{ winnerId: string; loserId: string }> {
+  return [];
 }
 
 export function seedSummaries(): Summary[] {
   return [
     {
-      date: daysAgo(0),
-      text: "TikTok carried the day. The floating-base clip passed 84k views and is still climbing, and the redstone door holds a steady second place. Shorts dipped a little after the spawn tour peaked, so the next upload should go out before 18:00 Bucharest time. Instagram is small but growing faster than last week. One thing to fix: the night backup failed on storage quota, and the render queue is still working through part two.",
-    },
-    {
-      date: daysAgo(1),
-      text: "A calm day with no new uploads. Views came mostly from the redstone door and the spawn tour. The best news is retention: average watch time on the door clip is 78 percent, which is the highest this month. The audience is asking for a survival series, not more spawn tours.",
-    },
-    {
-      date: daysAgo(2),
-      text: "The spawn tour did well on Shorts but did not travel to TikTok. Comments asked for the seed and the plugin list, so a follow-up explainer makes sense. Metrics sync ran clean all day and the publisher stayed on schedule.",
-    },
-    {
-      date: daysAgo(3),
-      text: "Best day of the week before today. The floating-base teaser pulled 11k views in six hours, mostly from the For You page in Romania and Moldova. The PvP duel underperformed on Instagram; the first two seconds were too dark.",
+      date: "2026-12-14",
+      text: "4 clips posted on 14 Dec. TikTok: 581, 313, 320 and 199 views. Shorts: 1.0K, 432 and 232 views; the 10:22 clip has no Shorts number yet. Best angle: night / Aternos is asleep. On TikTok, 8s beats 10-12s. Shorts brings more views than TikTok. Instagram has no view numbers yet.",
     },
   ];
 }
 
 export function seedMessages(): Array<Omit<ChatMessage, "id">> {
-  return [
-    {
-      thread_id: "main",
-      sender: "assistant",
-      text: "Morning. The render queue is healthy and the floating-base clip is your best performer. Want me to queue a part two with the same opening shot?",
-      status: "answered",
-      created_at: hoursAgo(9),
-    },
-    {
-      thread_id: "main",
-      sender: "owner",
-      text: "yes, part 2 with the same hook style. post it at 18:00",
-      status: "answered",
-      created_at: hoursAgo(8.5),
-    },
-    {
-      thread_id: "main",
-      sender: "assistant",
-      text: "Queued for 18:00 Bucharest time. I kept the first three seconds identical and cut the build section to 22 seconds. The night backup still needs attention: storage is full.",
-      status: "answered",
-      created_at: hoursAgo(8.4),
-    },
-  ];
+  return [];
 }
 
 export function seedStats(): BrandStats {
-  return { users: 412, servers: 86, updated_at: hoursAgo(0.3) };
+  return { users: 60, servers: 17, updated_at: new Date().toISOString() };
 }

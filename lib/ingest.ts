@@ -164,6 +164,17 @@ function parseClips(value: unknown): IngestBody["clips"] | string {
     } else if (clip.thumb_url !== undefined) {
       clip.thumbnail_url = clip.thumb_url;
     }
+    for (const key of ["video_url", "video_embed_url"] as const) {
+      if (entry[key] === undefined) continue;
+      if (entry[key] === null || entry[key] === "") {
+        clip[key] = null;
+        continue;
+      }
+      const url = asString(entry[key]);
+      if (!url || !/^https?:\/\//i.test(url)) return `clip ${id}: ${key} must be an http(s) URL`;
+      if (url.length > 2000) return `clip ${id}: ${key} is too long`;
+      clip[key] = url;
+    }
     out.push(clip);
   }
   return out;

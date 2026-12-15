@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { getStore } from "@/lib/store";
 import { buildOverview, type ChannelTotals } from "@/lib/overview";
 import { formatCompact, longDate, timeAgo } from "@/lib/format";
@@ -7,6 +8,8 @@ import { EmptyState, Label, PageHeader, SectionLabel } from "@/components/ui";
 import { SummaryCard } from "@/components/SummaryCard";
 import { Thumb } from "@/components/Thumb";
 import { EngagementChart, ViewsChart } from "@/components/Charts";
+import { CountUp } from "@/components/CountUp";
+import { TaskQueue } from "@/components/TaskQueue";
 
 export const dynamic = "force-dynamic";
 
@@ -39,13 +42,14 @@ function followersNote(channel: ChannelTotals): string {
 
 export default async function OverviewPage() {
   const store = await getStore();
-  const [clips, crons, summaries, stats, runs, accounts] = await Promise.all([
+  const [clips, crons, summaries, stats, runs, accounts, tasks] = await Promise.all([
     store.listClips(),
     store.listCrons(),
     store.listSummaries(),
     store.getStats(),
     store.listRuns(1),
     store.getAccountStats(),
+    store.listTasks(20),
   ]);
 
   const data = buildOverview(clips, crons, summaries, stats, accounts, runs.length > 0);
@@ -65,7 +69,7 @@ export default async function OverviewPage() {
 
           <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="tnum text-[48px] leading-none tracking-[-0.045em] md:text-[60px]">
-              {data.hasViews ? formatCompact(data.totalViews) : "—"}
+              {data.hasViews ? <CountUp value={data.totalViews} /> : "—"}
             </span>
             <span className="text-[12px] text-muted">total views</span>
           </div>
@@ -86,7 +90,7 @@ export default async function OverviewPage() {
                       channel.views === null ? "text-[12px] text-muted" : "text-[#f2f2f4]"
                     }`}
                   >
-                    {channel.views === null ? "no data yet" : formatCompact(channel.views)}
+                    {channel.views === null ? "no data yet" : <CountUp value={channel.views} />}
                   </div>
                   <div className="mt-1 text-[10px] text-muted">views</div>
                 </div>
@@ -216,7 +220,7 @@ export default async function OverviewPage() {
           value={data.jobs.hasRunData ? String(data.jobs.failed) : "—"}
           note={data.jobs.hasRunData ? "need a look" : "no run data yet"}
         />
-        <StatusCell label="Pilaris users" value={formatCompact(data.stats.users)} note="hosted players" />
+        <StatusCell label="Pilaris users" value={<CountUp value={data.stats.users} />} note="hosted players" />
         <StatusCell label="Servers" value={String(data.stats.servers)} note="live worlds" />
       </section>
 
@@ -234,6 +238,10 @@ export default async function OverviewPage() {
         </SectionLabel>
         <SummaryCard summaries={summaries} />
       </section>
+
+      <section className="mt-8">
+        <TaskQueue initialTasks={tasks} />
+      </section>
     </div>
   );
 }
@@ -247,7 +255,7 @@ function TotalCell({ label, value }: { label: string; value: number | null }) {
           value === null ? "text-[18px] text-muted" : "text-[26px] text-[#f2f2f4]"
         }`}
       >
-        {value === null ? "—" : formatCompact(value)}
+        {value === null ? "—" : <CountUp value={value} />}
       </div>
       <div className="mt-2 text-[11px] text-muted">{value === null ? "no data yet" : "all channels"}</div>
     </div>
@@ -261,7 +269,7 @@ function StatusCell({
   accent = false,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   note: string;
   accent?: boolean;
 }) {

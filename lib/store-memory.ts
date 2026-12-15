@@ -6,6 +6,7 @@ import {
   seedRuns,
   seedStats,
   seedSummaries,
+  seedVotes,
 } from "./seed";
 import type { Store } from "./store";
 import type {
@@ -37,11 +38,18 @@ type Row = {
   duration: number | null;
   music: string | null;
   rating: number;
+  tt_views: number | null;
+  shorts_views: number | null;
+  ig_views: number | null;
 };
 
 type Vote = { winnerId: string; loserId: string };
 
 function cloneClip(input: ClipInput & { rating?: number | null }): Row {
+  const tt = input.views_tt ?? null;
+  const shorts = input.views_shorts ?? null;
+  const ig = input.views_ig ?? null;
+  const channelTotal = (tt ?? 0) + (shorts ?? 0) + (ig ?? 0);
   return {
     id: input.id,
     platform: input.platform ?? "tiktok",
@@ -50,13 +58,16 @@ function cloneClip(input: ClipInput & { rating?: number | null }): Row {
     hook: input.hook ?? "",
     caption: input.caption ?? null,
     posted_at: input.posted_at ?? new Date().toISOString(),
-    views: input.views ?? 0,
+    views: input.views ?? channelTotal,
     likes: input.likes ?? 0,
     comments: input.comments ?? 0,
     format: input.format ?? null,
     duration: input.duration ?? null,
     music: input.music ?? null,
     rating: input.rating ?? 0,
+    tt_views: tt,
+    shorts_views: shorts,
+    ig_views: ig,
   };
 }
 
@@ -77,6 +88,11 @@ export function createMemoryStore(): Store {
       rating: clip.rating,
       wins: votes.filter((vote) => vote.winnerId === clip.id).length,
       losses: votes.filter((vote) => vote.loserId === clip.id).length,
+      views_by_platform: {
+        tiktok: clip.tt_views,
+        youtube: clip.shorts_views,
+        instagram: clip.ig_views,
+      },
     };
   }
 
@@ -101,12 +117,7 @@ export function createMemoryStore(): Store {
         status: message.status,
         id: messageId++,
       }));
-      votes = [
-        { winnerId: "clip_float_base", loserId: "clip_redstone_door" },
-        { winnerId: "clip_float_base", loserId: "clip_rate_spawn" },
-        { winnerId: "clip_redstone_door", loserId: "clip_rate_spawn" },
-        { winnerId: "clip_pvp_duel", loserId: "clip_hide_players" },
-      ];
+      votes = seedVotes();
     },
 
     async listClips() {
@@ -204,6 +215,16 @@ export function createMemoryStore(): Store {
           if (input.format !== undefined) next.format = input.format;
           if (input.duration !== undefined) next.duration = input.duration;
           if (input.music !== undefined) next.music = input.music;
+          if (input.views_tt !== undefined) next.tt_views = input.views_tt;
+          if (input.views_shorts !== undefined) next.shorts_views = input.views_shorts;
+          if (input.views_ig !== undefined) next.ig_views = input.views_ig;
+          if (
+            input.views_tt !== undefined ||
+            input.views_shorts !== undefined ||
+            input.views_ig !== undefined
+          ) {
+            next.views = (next.tt_views ?? 0) + (next.shorts_views ?? 0) + (next.ig_views ?? 0);
+          }
           Object.assign(existing, next);
           report.clips.updated += 1;
         } else {

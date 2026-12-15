@@ -3,18 +3,18 @@ import { BACKFILL_SQL, SCHEMA_SQL } from "./schema";
 import {
   seedClips,
   seedCrons,
-  seedMessages,
   seedMetrics,
   seedRuns,
   seedStats,
   seedSummaries,
   seedVotes,
 } from "./seed";
-import type { AccountStatsMap, IngestReport, Store } from "./store";
+import type { AccountStatsMap, IngestReport, ReplyResult, Store, TaskResult } from "./store";
 import type {
   AccountStats,
   BrandStats,
   ChatMessage,
+  ChatStatus,
   Clip,
   ClipStatInput,
   CronJob,
@@ -24,6 +24,7 @@ import type {
   Platform,
   PlatformStats,
   Summary,
+  Task,
 } from "./types";
 import { emptyStats, isPlatform, METRIC_KEYS } from "./types";
 
@@ -47,6 +48,8 @@ type DbClip = {
   platform: string;
   url: string | null;
   thumbnail_url: string | null;
+  video_url: string | null;
+  video_embed_url: string | null;
   hook: string;
   caption: string | null;
   posted_at: Date;
@@ -94,19 +97,55 @@ type DbCron = {
   next_run: Date | null;
   status: string;
 };
-type DbMessage = {
-  id: string;
-  thread_id: string;
-  sender: string;
-  text: string;
-  status: string;
+type DbChat = {
+  id: string | number;
+  role: string;
+  body: string;
   created_at: Date;
+  status: string;
+  answered_at: Date | null;
+  reply_to: string | number | null;
+};
+type DbTask = {
+  id: string | number;
+  body: string;
+  status: string;
+  result: string | null;
+  created_at: Date;
+  done_at: Date | null;
 };
 type DbRun = { id: string; cron_id: string; status: string; output: string; ran_at: Date };
 type DbStats = { users: number; servers: number; updated_at: Date };
 
+const CHAT_SELECT =
+  "select id, role, body, created_at, status, answered_at, reply_to from chat_messages";
+const TASK_SELECT = "select id, body, status, result, created_at, done_at from tasks";
+
 function asPlatform(value: string): Platform {
   return isPlatform(value) ? value : "tiktok";
+}
+
+function toChat(row: DbChat): ChatMessage {
+  return {
+    id: Number(row.id),
+    role: row.role === "owner" ? "owner" : "buffy",
+    body: row.body,
+    created_at: row.created_at.toISOString(),
+    status: (row.status === "answered" ? "answered" : "pending") as ChatStatus,
+    answered_at: row.answered_at ? row.answered_at.toISOString() : null,
+    reply_to: row.reply_to === null ? null : Number(row.reply_to),
+  };
+}
+
+function toTask(row: DbTask): Task {
+  return {
+    id: Number(row.id),
+    body: row.body,
+    status: row.status === "done" ? "done" : "pending",
+    result: row.result,
+    created_at: row.created_at.toISOString(),
+    done_at: row.done_at ? row.done_at.toISOString() : null,
+  };
 }
 
 function statsForClip(clipId: string, rows: DbClipStat[]): PlatformStats {
@@ -126,6 +165,8 @@ function toClip(row: DbClip, stats: PlatformStats): Clip {
     platform: asPlatform(row.platform),
     url: row.url,
     thumbnail_url: row.thumbnail_url,
+    video_url: row.video_url,
+    video_embed_url: row.video_embed_url,
     hook: row.hook,
     caption: row.caption,
     posted_at: row.posted_at.toISOString(),
@@ -145,17 +186,6 @@ function toClip(row: DbClip, stats: PlatformStats): Clip {
 function toCronStatus(value: string): CronJob["status"] {
   if (value === "failed" || value === "running" || value === "unknown") return value;
   return "ok";
-}
-
-function toMessage(row: DbMessage): ChatMessage {
-  return {
-    id: Number(row.id),
-    thread_id: row.thread_id,
-    sender: row.sender === "owner" ? "owner" : "assistant",
-    text: row.text,
-    status: row.status,
-    created_at: row.created_at.toISOString(),
-  };
 }
 
 type TableName =
@@ -204,8 +234,8 @@ async function syncClipTotals(clipId: string): Promise<void> {
 }
 
 const CLIP_SELECT = `
-  select c.id, c.platform, c.url, c.thumbnail_url, c.hook, c.caption, c.posted_at,
-         c.views, c.likes, c.comments, c.format, c.duration, c.music, c.rating,
+  select c.id, c.platform, c.url, c.thumbnail_url, c.video_url, c.video_embed_url, c.hook, c.caption,
+         c.posted_at, c.views, c.likes, c.comments, c.format, c.duration, c.music, c.rating,
          c.tt_views, c.shorts_views, c.ig_views,
          (select count(*) from arena_votes v where v.winner_id = c.id) as wins,
          (select count(*) from arena_votes v where v.loser_id = c.id) as losses
@@ -283,13 +313,6 @@ export function createPgStore(): Store {
             summary.date,
             summary.text,
           ]);
-        }
-        for (const message of seedMessages()) {
-          await client.query(
-            `insert into messages (thread_id, sender, text, status, created_at)
-             values ($1, $2, $3, $4, $5)`,
-            [message.thread_id, message.sender, message.text, message.status, new Date(message.created_at)],
-          );
         }
         for (const run of seedRuns()) {
           await client.query(
@@ -456,30 +479,141 @@ export function createPgStore(): Store {
       return map;
     },
 
-    async listMessages(afterId) {
-      const result = await pool().query<DbMessage>(
-        `select id, thread_id, sender, text, status, created_at from messages
-         where id > $1 order by id asc limit 200`,
+    async listChat(afterId) {
+      const result = await pool().query<DbChat>(
+        `${CHAT_SELECT} where id > $1 order by id asc limit 500`,
         [Math.max(0, afterId)],
       );
-      return result.rows.map(toMessage);
+      return result.rows.map(toChat);
     },
 
-    async addMessage(input) {
-      const result = await pool().query<DbMessage>(
-        `insert into messages (thread_id, sender, text, status)
-         values ($1, $2, $3, $4)
-         returning id, thread_id, sender, text, status, created_at`,
-        [
-          input.threadId,
-          input.sender,
-          input.text,
-          input.status ?? (input.sender === "owner" ? "open" : "answered"),
-        ],
+    async addOwnerMessage(body) {
+      const result = await pool().query<DbChat>(
+        `insert into chat_messages (role, body, status) values ('owner', $1, 'pending')
+         returning id, role, body, created_at, status, answered_at, reply_to`,
+        [body],
       );
       const row = result.rows[0];
-      if (!row) throw new Error("message insert returned no row");
-      return toMessage(row);
+      if (!row) throw new Error("chat insert returned no row");
+      return toChat(row);
+    },
+
+    async addBuffyMessage(body) {
+      const pending = await pool().query<{ id: string | number }>(
+        "select id from chat_messages where role = 'owner' and status = 'pending' order by id asc limit 1",
+      );
+      const target = pending.rows[0];
+      if (target) {
+        const answered = await store.replyToChat(Number(target.id), body);
+        if (answered.ok && answered.reply) return answered.reply;
+      }
+      const result = await pool().query<DbChat>(
+        `insert into chat_messages (role, body, status, answered_at) values ('buffy', $1, 'answered', now())
+         returning id, role, body, created_at, status, answered_at, reply_to`,
+        [body],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error("chat insert returned no row");
+      return toChat(row);
+    },
+
+    async replyToChat(messageId, body): Promise<ReplyResult> {
+      const client = await pool().connect();
+      try {
+        await client.query("begin");
+        const found = await client.query<{ id: string; role: string; status: string }>(
+          "select id, role, status from chat_messages where id = $1 for update",
+          [messageId],
+        );
+        const target = found.rows[0];
+        if (!target || target.role !== "owner") {
+          await client.query("rollback");
+          return { ok: false, reason: "not_found" };
+        }
+        if (target.status === "answered") {
+          const existing = await client.query<DbChat>(
+            `${CHAT_SELECT} where reply_to = $1 order by id asc limit 1`,
+            [messageId],
+          );
+          await client.query("commit");
+          const row = existing.rows[0];
+          return { ok: true, reply: row ? toChat(row) : null, already: true };
+        }
+        const inserted = await client.query<DbChat>(
+          `insert into chat_messages (role, body, status, answered_at, reply_to)
+           values ('buffy', $1, 'answered', now(), $2)
+           returning id, role, body, created_at, status, answered_at, reply_to`,
+          [body, messageId],
+        );
+        await client.query(
+          "update chat_messages set status = 'answered', answered_at = now() where id = $1",
+          [messageId],
+        );
+        await client.query("commit");
+        const row = inserted.rows[0];
+        if (!row) throw new Error("chat reply returned no row");
+        return { ok: true, reply: toChat(row), already: false };
+      } catch (error) {
+        await client.query("rollback").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
+
+    async listPendingChat() {
+      const result = await pool().query<DbChat>(
+        `${CHAT_SELECT} where role = 'owner' and status = 'pending' order by id asc limit 200`,
+      );
+      return result.rows.map(toChat);
+    },
+
+    async listTasks(limit) {
+      const result = await pool().query<DbTask>(
+        `${TASK_SELECT} order by id desc limit $1`,
+        [Math.min(100, Math.max(1, limit))],
+      );
+      return result.rows.map(toTask);
+    },
+
+    async addTask(body) {
+      const result = await pool().query<DbTask>(
+        `insert into tasks (body, status) values ($1, 'pending')
+         returning id, body, status, result, created_at, done_at`,
+        [body],
+      );
+      const row = result.rows[0];
+      if (!row) throw new Error("task insert returned no row");
+      return toTask(row);
+    },
+
+    async listPendingTasks() {
+      const result = await pool().query<DbTask>(
+        `${TASK_SELECT} where status = 'pending' order by id asc limit 200`,
+      );
+      return result.rows.map(toTask);
+    },
+
+    async completeTask(id, result): Promise<TaskResult> {
+      const existing = await pool().query<DbTask>(`${TASK_SELECT} where id = $1`, [id]);
+      const row = existing.rows[0];
+      if (!row) return { ok: false, reason: "not_found" };
+      if (row.status === "done") return { ok: true, task: toTask(row), already: true };
+      const updated = await pool().query<DbTask>(
+        `update tasks set status = 'done', result = $2, done_at = now()
+         where id = $1 and status = 'pending'
+         returning id, body, status, result, created_at, done_at`,
+        [id, result],
+      );
+      const next = updated.rows[0];
+      if (!next) {
+        // Another call finished it between the read and the update.
+        const again = await pool().query<DbTask>(`${TASK_SELECT} where id = $1`, [id]);
+        const finalRow = again.rows[0];
+        if (!finalRow) return { ok: false, reason: "not_found" };
+        return { ok: true, task: toTask(finalRow), already: true };
+      }
+      return { ok: true, task: toTask(next), already: false };
     },
 
     async ingest(body: IngestBody): Promise<IngestReport> {
@@ -499,6 +633,8 @@ export function createPgStore(): Store {
         if (clip.platform !== undefined) data.platform = clip.platform;
         if (clip.url !== undefined) data.url = clip.url;
         if (clip.thumbnail_url !== undefined) data.thumbnail_url = clip.thumbnail_url;
+        if (clip.video_url !== undefined) data.video_url = clip.video_url;
+        if (clip.video_embed_url !== undefined) data.video_embed_url = clip.video_embed_url;
         if (clip.hook !== undefined) data.hook = clip.hook;
         if (clip.caption !== undefined) data.caption = clip.caption;
         if (clip.posted_at !== undefined) data.posted_at = new Date(clip.posted_at);
@@ -579,12 +715,7 @@ export function createPgStore(): Store {
       }
 
       if (body.reply) {
-        const message = await store.addMessage({
-          threadId: body.reply.thread_id ?? "main",
-          sender: "assistant",
-          text: body.reply.text,
-          status: "answered",
-        });
+        const message = await store.addBuffyMessage(body.reply.text);
         report.reply = { id: message.id };
       }
 

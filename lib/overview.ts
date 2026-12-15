@@ -4,18 +4,25 @@ import { PLATFORMS } from "./types";
 export type Series = {
   platform: Platform;
   values: number[];
-  today: number;
-  yesterday: number;
+  /** Views on the latest day with data. */
+  latest: number;
+  /** Views on the day before the latest one with data. */
+  previous: number;
+  /** False when this channel has no metric rows at all. */
+  hasData: boolean;
 };
 
 export type Overview = {
-  totalToday: number;
-  totalYesterday: number;
+  totalLatest: number;
+  totalPrevious: number;
   series: Series[];
   days: string[];
+  /** Latest date that has metrics, YYYY-MM-DD. */
+  asOf: string | null;
+  prevDate: string | null;
   best: Clip | null;
   summaries: Summary[];
-  jobs: { running: number; failed: number; waiting: number };
+  jobs: { scheduled: number; running: number; failed: number; hasRunData: boolean };
   stats: { users: number; servers: number };
 };
 
@@ -25,22 +32,31 @@ export function buildOverview(
   crons: CronJob[],
   summaries: Summary[],
   stats: { users: number; servers: number },
+  hasRuns: boolean,
 ): Overview {
   const dates = Array.from(new Set(metrics.map((metric) => metric.date))).sort();
   const lastSeven = dates.slice(-7);
+  const asOf = dates[dates.length - 1] ?? null;
+  const prevDate = dates[dates.length - 2] ?? null;
 
   const series: Series[] = PLATFORMS.map((platform) => {
+    const hasData = metrics.some((metric) => metric.platform === platform);
     const values = lastSeven.map((date) => {
       const row = metrics.find((metric) => metric.date === date && metric.platform === platform);
       return row?.views ?? 0;
     });
-    const today = values[values.length - 1] ?? 0;
-    const yesterday = values[values.length - 2] ?? 0;
-    return { platform, values, today, yesterday };
+    return {
+      platform,
+      values,
+      latest: values[values.length - 1] ?? 0,
+      previous: values[values.length - 2] ?? 0,
+      hasData,
+    };
   });
 
-  const totalToday = series.reduce((sum, entry) => sum + entry.today, 0);
-  const totalYesterday = series.reduce((sum, entry) => sum + entry.yesterday, 0);
+  const withData = series.filter((entry) => entry.hasData);
+  const totalLatest = withData.reduce((sum, entry) => sum + entry.latest, 0);
+  const totalPrevious = withData.reduce((sum, entry) => sum + entry.previous, 0);
 
   const cutoff = Date.now() - 48 * 3600_000;
   const recent = clips.filter((clip) => new Date(clip.posted_at).getTime() >= cutoff);
@@ -50,17 +66,23 @@ export function buildOverview(
     null,
   );
 
+  const hasRunData =
+    hasRuns || crons.some((cron) => cron.status === "ok" || cron.status === "failed" || cron.status === "running");
+
   return {
-    totalToday,
-    totalYesterday,
+    totalLatest,
+    totalPrevious,
     series,
     days: lastSeven,
+    asOf,
+    prevDate,
     best,
     summaries,
     jobs: {
+      scheduled: crons.length,
       running: crons.filter((cron) => cron.status === "running").length,
       failed: crons.filter((cron) => cron.status === "failed").length,
-      waiting: crons.filter((cron) => cron.status === "ok").length,
+      hasRunData,
     },
     stats,
   };

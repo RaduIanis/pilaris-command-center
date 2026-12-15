@@ -2,15 +2,16 @@
 
 import Link from "next/link";
 import { useMemo, type ReactNode } from "react";
-import { formatCompact, longDate, timeAgo, clockTime } from "@/lib/format";
+import { formatCompact, formatNumber, longDate, postedAgeLabel, timeAgo, clockTime } from "@/lib/format";
 import { liveUpdatedAt } from "@/lib/live";
-import { engagementTotals, mergeChannels, totalViewsOf } from "@/lib/liveMerge";
+import { engagementTotals, mergeChannels, mergeLiveIntoClips, totalViewsOf } from "@/lib/liveMerge";
 import type { ChannelTotals } from "@/lib/overview";
-import type { PeriodBucket } from "@/lib/periods";
+import { aggregateAllPeriods } from "@/lib/periods";
 import type { Clip, FunnelSnapshot, JobRun, Platform, Summary, Task } from "@/lib/types";
 import { PLATFORMS } from "@/lib/types";
 import { useLiveFeed } from "@/lib/useLiveFeed";
 import { CountUp } from "./CountUp";
+import { OdometerNumber } from "./OdometerNumber";
 import { FunnelPanel } from "./FunnelPanel";
 import { LiveIndicator } from "./LiveIndicator";
 import { PeriodStats } from "./PeriodStats";
@@ -56,39 +57,57 @@ function Skeleton({ className = "" }: { className?: string }) {
 
 export type LiveOverviewProps = {
   channels: ChannelTotals[];
-  best: Clip | null;
-  top: Clip[];
+  clips: Clip[];
   summaries: Summary[];
   lastRun: JobRun | null;
   jobs: { scheduled: number; running: number; failed: number; hasRunData: boolean };
   stats: { users: number | null; servers: number | null };
   tasks: Task[];
   funnel: FunnelSnapshot[];
-  periods: Record<"day" | "week" | "month", PeriodBucket[]>;
 };
+
+function exactOrDash(value: number | null): string {
+  return value === null ? "—" : formatNumber(value);
+}
 
 /**
  * Overview body. Saved (Postgres) numbers render immediately; the live feed
  * polls every 15s and overrides the current totals, followers and per-platform
- * numbers on top of them. Period stats and the funnel come from saved history.
+ * numbers on top of them. Live items are folded into the saved clips
+ * (mergeLiveIntoClips), so the day/week/month stats, the daily total, the
+ * best hook and the top 3 all include new clips and their latest views.
  */
 export function LiveOverview({
   channels,
-  best,
-  top,
+  clips,
   summaries,
   lastRun,
   jobs,
   stats,
   tasks,
   funnel,
-  periods,
 }: LiveOverviewProps) {
   const { feed, status, lastFetchedAt } = useLiveFeed();
 
   const mergedChannels = useMemo(() => mergeChannels(channels, feed), [channels, feed]);
   const totals = useMemo(() => engagementTotals(mergedChannels), [mergedChannels]);
   const { totalViews, hasViews } = useMemo(() => totalViewsOf(mergedChannels), [mergedChannels]);
+
+  const mergedClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
+  const periods = useMemo(() => aggregateAllPeriods(mergedClips, new Date()), [mergedClips]);
+  const ranked = useMemo(
+    () => [...mergedClips].filter((clip) => clip.views > 0).sort((a, b) => b.views - a.views),
+    [mergedClips],
+  );
+  const best = ranked[0] ?? null;
+  const top = ranked.slice(0, 3);
+  const todayBucket = periods.day[periods.day.length - 1] ?? null;
+  const dailyTotal = todayBucket?.totalViews ?? null;
+  const dailyByPlatform = todayBucket?.viewsByPlatform ?? {
+    tiktok: null,
+    youtube: null,
+    instagram: null,
+  };
 
   // Skeleton only until the first poll settles (success or failure).
   const connecting = status === "loading" && feed === null;
@@ -119,6 +138,31 @@ export function LiveOverview({
               </span>
             )}
             <span className="text-[12px] text-muted">total views</span>
+          </div>
+
+          <div className="mt-6 border-t border-line pt-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <Label>Daily total views</Label>
+              <span className="text-[10px] text-muted">today · Europe/Bucharest</span>
+            </div>
+            {connecting ? (
+              <div className="mt-3">
+                <Skeleton className="h-[40px] w-44" />
+              </div>
+            ) : dailyTotal === null ? (
+              <div className="mt-3 text-[20px] leading-none text-muted">no data</div>
+            ) : (
+              <>
+                <div className="mt-3 text-[36px] text-[#f2f2f4] md:text-[40px]">
+                  <OdometerNumber value={dailyTotal} />
+                </div>
+                <div className="tnum mt-2 text-[11px] text-muted">
+                  Instagram {exactOrDash(dailyByPlatform.instagram)} · TikTok{" "}
+                  {exactOrDash(dailyByPlatform.tiktok)} · YouTube Shorts{" "}
+                  {exactOrDash(dailyByPlatform.youtube)}
+                </div>
+              </>
+            )}
           </div>
 
           <div className="mt-6">
@@ -159,7 +203,7 @@ export function LiveOverview({
         <div className="panel p-5 md:p-6">
           <div className="flex items-center justify-between">
             <Label>Best hook</Label>
-            {best ? <span className="label text-[9px]">{timeAgo(best.posted_at)}</span> : null}
+            {best ? <span className="label text-[9px]">{postedAgeLabel(best.posted_at)}</span> : null}
           </div>
 
           {best ? (
@@ -230,7 +274,7 @@ export function LiveOverview({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[14px] text-[#f2f2f4]">{clip.hook}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-                      <span>{timeAgo(clip.posted_at)}</span>
+                      <span>{postedAgeLabel(clip.posted_at)}</span>
                       <span>{channelSplit(clip)}</span>
                     </div>
                   </div>

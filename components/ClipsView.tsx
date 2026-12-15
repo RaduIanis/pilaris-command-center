@@ -3,9 +3,12 @@
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import type { Clip, Platform } from "@/lib/types";
 import { PLATFORMS, PLATFORM_LABEL } from "@/lib/types";
-import { formatCompact, timeAgo } from "@/lib/format";
+import { formatCompact, postedAgeLabel } from "@/lib/format";
+import { mergeLiveIntoClips } from "@/lib/liveMerge";
 import { winRate } from "@/lib/overview";
 import { channelRate, clipEngagement, formatRate, hasChannelData } from "@/lib/stats";
+import { useLiveFeed } from "@/lib/useLiveFeed";
+import { LiveIndicator } from "./LiveIndicator";
 import { Thumb } from "./Thumb";
 import { ClipPlayer } from "./ClipPlayer";
 import { CopyButton } from "./CopyButton";
@@ -73,6 +76,11 @@ function Stars({
 
 export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const [clips, setClips] = useState<Clip[]>(initialClips);
+  // Live feed polls instantly on mount and then every 15s; new clips from
+  // TikTok / Shorts / Instagram appear here without a reload, and ratings /
+  // arena records on saved clips are preserved through the merge.
+  const { feed, status, lastFetchedAt } = useLiveFeed();
+  const displayClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
   const [sort, setSort] = useState<SortMode>("views");
   const [query, setQuery] = useState(() => {
@@ -85,11 +93,15 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const filtered = clips.filter((clip) => {
+    const filtered = displayClips.filter((clip) => {
       if (platform !== "all" && !hasChannelData(clip.stats[platform])) return false;
       if (!needle) return true;
       return clip.hook.toLowerCase().includes(needle) || (clip.format ?? "").toLowerCase().includes(needle);
     });
+    const postedMs = (clip: Clip) => {
+      const ms = new Date(clip.posted_at).getTime();
+      return Number.isNaN(ms) ? 0 : ms;
+    };
     return filtered.sort((a, b) => {
       if (sort === "views") return b.views - a.views;
       if (sort === "engagement") {
@@ -97,9 +109,9 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
         const right = clipEngagement(b.stats) ?? -1;
         return right - left;
       }
-      return new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime();
+      return postedMs(b) - postedMs(a);
     });
-  }, [clips, platform, sort, query]);
+  }, [displayClips, platform, sort, query]);
 
   async function rate(id: string, value: number) {
     const previous = clips.find((clip) => clip.id === id)?.rating ?? 0;
@@ -135,19 +147,22 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
     <div>
       <PageHeader
         title="Clips"
-        meta={`${clips.length} clips · all channels`}
+        meta={`${displayClips.length} clips · all channels`}
         action={
-          <button
-            type="button"
-            onClick={() => setMode(mode === "grid" ? "arena" : "grid")}
-            className={`rounded-full border px-4 py-2 text-[12px] transition-colors ${
-              mode === "arena"
-                ? "border-lime/50 bg-[#1a1d12] text-lime"
-                : "border-line text-soft hover:border-[#33333d]"
-            }`}
-          >
-            {mode === "arena" ? "Close arena" : "Open arena"}
-          </button>
+          <span className="flex items-center gap-3">
+            <LiveIndicator status={status} lastFetchedAt={lastFetchedAt} />
+            <button
+              type="button"
+              onClick={() => setMode(mode === "grid" ? "arena" : "grid")}
+              className={`rounded-full border px-4 py-2 text-[12px] transition-colors ${
+                mode === "arena"
+                  ? "border-lime/50 bg-[#1a1d12] text-lime"
+                  : "border-line text-soft hover:border-[#33333d]"
+              }`}
+            >
+              {mode === "arena" ? "Close arena" : "Open arena"}
+            </button>
+          </span>
         }
       />
 
@@ -209,15 +224,15 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
           {visible.length === 0 ? (
             <EmptyState
               title={
-                clips.length === 0
+                displayClips.length === 0
                   ? "No clips yet"
                   : platform !== "all"
                     ? `No ${PLATFORM_LABEL[platform]} data yet`
                     : "Nothing matches this filter"
               }
               hint={
-                clips.length === 0
-                  ? "Send a clips array to /api/ingest. Each clip needs an id and a hook."
+                displayClips.length === 0
+                  ? "Send a clips array to /api/ingest. Each clip needs an id and a hook. Live clips appear here automatically once they are in the feed."
                   : platform !== "all"
                     ? `No clip has ${PLATFORM_LABEL[platform]} numbers yet. Send clips[].stats with platform "${platform === "youtube" ? "shorts" : platform}" to /api/ingest.`
                     : "Clear the search or pick another channel to see the rest of the clips."
@@ -304,7 +319,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                       </div>
 
                       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-                        <span>{timeAgo(clip.posted_at)}</span>
+                        <span>{postedAgeLabel(clip.posted_at)}</span>
                         {clip.format ? <span>{clip.format}</span> : null}
                         <span className="tnum">
                           {clip.wins + clip.losses === 0
@@ -319,10 +334,17 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                       </div>
 
                       <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
-                        <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
-                        <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
-                          {clip.rating > 0 ? `Rated ${clip.rating}` : "Rate"}
-                        </span>
+                        {clip.id.startsWith("live-") ? (
+                          // Live-only clip (not ingested yet): there is no saved row to rate.
+                          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">Live · not saved yet</span>
+                        ) : (
+                          <>
+                            <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
+                            <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
+                              {clip.rating > 0 ? `Rated ${clip.rating}` : "Rate"}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </article>

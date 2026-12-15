@@ -1,6 +1,8 @@
+import { bucharestDay } from "./periods";
+import { parseBucharestWall, parseDurationLabel, parseTikTokDate } from "./liveDates";
 import { liveInstagramAccount, livePlatformSums, type LiveFeed } from "./live";
 import type { ChannelTotals } from "./overview";
-import type { Platform } from "./types";
+import { emptyStats, type Clip, type Platform } from "./types";
 
 /**
  * Merging the live feed over the saved (Postgres) overview numbers.
@@ -90,6 +92,437 @@ export function totalViewsOf(channels: ChannelTotals[]): { totalViews: number; h
   const hasViews = channels.some((channel) => channel.views !== null);
   const totalViews = channels.reduce((sum, channel) => sum + (channel.views ?? 0), 0);
   return { totalViews, hasViews };
+}
+
+/* ------------------------------------------------------------------ */
+/* Live items folded into clips (period stats, daily total, gallery)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One live-feed item, normalised for matching. Instagram and TikTok items
+ * carry a post instant; YouTube items do not (dated only via a match, see
+ * mergeLiveIntoClips). Matching is by external id first (Instagram `code`,
+ * YouTube `id`), then by title/hook text containment. TikTok has no id or
+ * link in the feed, so text is its only key.
+ */
+type LiveEntry = {
+  platform: Platform;
+  /** Display text: Instagram caption, TikTok title, or YouTube title. */
+  text: string;
+  tokens: Set<string>;
+  /** Post instant (ISO) when the feed reports one, else null. */
+  iso: string | null;
+  /** Bucharest calendar day (YYYY-MM-DD) when dated, else null. */
+  day: string | null;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  /** Instagram shortcode or YouTube video id; TikTok items have neither. */
+  externalId: string | null;
+  /** TikTok duration in seconds, when reported. */
+  duration: number | null;
+};
+
+/** Minimum token containment for a fuzzy text match to a saved clip. */
+const DB_FUZZY_MIN = 0.65;
+/** Minimum containment to group an unmatched Instagram/TikTok pair as one creative. */
+const GROUP_MIN = 0.85;
+/** Minimum containment for an undated YouTube item to adopt a dated item's creative. */
+const ANCHOR_MIN = 0.85;
+/** How far ahead of the second-best anchor the best anchor must be. */
+const ANCHOR_MARGIN = 0.1;
+/** Same-creative posts land within hours of each other; wider gaps are different creatives. */
+const MATCH_TIME_GUARD_MS = 12 * 3_600_000;
+
+function textTokens(text: string | null | undefined): Set<string> {
+  if (!text) return new Set();
+  const cleaned = text
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/#[\p{L}\p{N}_]+/gu, " ");
+  return new Set(cleaned.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+}
+
+function containment(
+  a: Set<string>,
+  b: Set<string>,
+): { score: number; overlap: number } {
+  if (a.size === 0 || b.size === 0) return { score: 0, overlap: 0 };
+  let overlap = 0;
+  for (const token of a) if (b.has(token)) overlap += 1;
+  return { score: overlap / Math.min(a.size, b.size), overlap };
+}
+
+function stableHash(text: string): string {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+function instagramUrl(code: string): string {
+  return `https://www.instagram.com/reel/${code}/`;
+}
+
+function youtubeUrl(id: string): string {
+  return `https://www.youtube.com/shorts/${id}`;
+}
+
+function canonicalUrl(entry: LiveEntry): string | null {
+  if (!entry.externalId) return null;
+  if (entry.platform === "instagram") return instagramUrl(entry.externalId);
+  if (entry.platform === "youtube") return youtubeUrl(entry.externalId);
+  return null;
+}
+
+function liveEntries(feed: LiveFeed, reference: Date): LiveEntry[] {
+  const entries: LiveEntry[] = [];
+  for (const item of feed.instagram?.items ?? []) {
+    let iso: string | null = null;
+    let day: string | null = null;
+    if (item.taken_at) {
+      const date = new Date(item.taken_at);
+      if (!Number.isNaN(date.getTime())) {
+        iso = date.toISOString();
+        day = bucharestDay(iso);
+      }
+    }
+    if (iso === null) {
+      const local = parseBucharestWall(item.local);
+      if (local) {
+        iso = local.iso;
+        day = local.day;
+      }
+    }
+    const text = item.caption ?? "";
+    if (!text.trim() && !item.code) continue;
+    entries.push({
+      platform: "instagram",
+      text,
+      tokens: textTokens(text),
+      iso,
+      day,
+      views: item.views,
+      likes: item.likes,
+      comments: item.comments,
+      externalId: item.code,
+      duration: null,
+    });
+  }
+  for (const item of feed.tiktok?.items ?? []) {
+    const parsed = parseTikTokDate(item.date, reference);
+    const text = item.title ?? "";
+    if (!text.trim()) continue;
+    entries.push({
+      platform: "tiktok",
+      text,
+      tokens: textTokens(text),
+      iso: parsed?.iso ?? null,
+      day: parsed?.day ?? null,
+      views: item.views,
+      likes: item.likes,
+      comments: item.comments,
+      externalId: null,
+      duration: parseDurationLabel(item.dur),
+    });
+  }
+  for (const item of feed.youtube?.items ?? []) {
+    const text = item.title ?? "";
+    if (!text.trim() && !item.id) continue;
+    entries.push({
+      platform: "youtube",
+      text,
+      tokens: textTokens(text),
+      iso: null,
+      day: null,
+      views: item.views,
+      likes: item.likes,
+      comments: null, // the feed reports no YouTube comments
+      externalId: item.id,
+      duration: null,
+    });
+  }
+  return entries;
+}
+
+function knownSum(values: Array<number | null>): number | null {
+  let total: number | null = null;
+  for (const value of values) {
+    if (value !== null) total = (total ?? 0) + value;
+  }
+  return total;
+}
+
+function applyEntryToClip(clip: Clip, entry: LiveEntry): Clip {
+  const stats = {
+    tiktok: { ...clip.stats.tiktok },
+    youtube: { ...clip.stats.youtube },
+    instagram: { ...clip.stats.instagram },
+  };
+  const metric = stats[entry.platform];
+  if (entry.views !== null) metric.views = entry.views;
+  if (entry.likes !== null) metric.likes = entry.likes;
+  if (entry.comments !== null) metric.comments = entry.comments;
+
+  const url = canonicalUrl(entry);
+  const views = knownSum([stats.tiktok.views, stats.youtube.views, stats.instagram.views]);
+  const likes = knownSum([stats.tiktok.likes, stats.youtube.likes, stats.instagram.likes]);
+  const comments = knownSum([stats.tiktok.comments, stats.youtube.comments, stats.instagram.comments]);
+  return {
+    ...clip,
+    stats,
+    url: clip.url ?? url,
+    video_embed_url: clip.video_embed_url ?? url,
+    views: views ?? clip.views,
+    likes: likes ?? clip.likes,
+    comments: comments ?? clip.comments,
+  };
+}
+
+function syntheticClip(entries: LiveEntry[]): Clip {
+  const byPlatform = (platform: Platform): LiveEntry | undefined =>
+    entries.find((entry) => entry.platform === platform);
+  const instagram = byPlatform("instagram");
+  const tiktok = byPlatform("tiktok");
+  const youtube = byPlatform("youtube");
+
+  const dated = entries.filter((entry) => entry.iso !== null);
+  dated.sort((a, b) => (a.iso as string).localeCompare(b.iso as string));
+  const postedAt = dated[0]?.iso ?? "";
+
+  const stats = emptyStats();
+  for (const entry of entries) {
+    const metric = stats[entry.platform];
+    if (entry.views !== null) metric.views = entry.views;
+    if (entry.likes !== null) metric.likes = entry.likes;
+    if (entry.comments !== null) metric.comments = entry.comments;
+  }
+
+  const hashSource = [...(tiktok?.tokens ?? [])].sort().join(" ");
+  const id = instagram?.externalId
+    ? `live-ig-${instagram.externalId}`
+    : youtube?.externalId
+      ? `live-yt-${youtube.externalId}`
+      : `live-tt-${stableHash(`${hashSource}|${tiktok?.day ?? postedAt}|${tiktok?.duration ?? ""}`)}`;
+  const url =
+    (youtube?.externalId ? youtubeUrl(youtube.externalId) : null) ??
+    (instagram?.externalId ? instagramUrl(instagram.externalId) : null);
+
+  return {
+    id,
+    platform: instagram ? "instagram" : tiktok ? "tiktok" : "youtube",
+    url,
+    thumbnail_url: null,
+    video_url: null,
+    video_embed_url: url,
+    hook: youtube?.text || tiktok?.text || instagram?.text || "",
+    caption: instagram?.text ?? null,
+    posted_at: postedAt,
+    views: knownSum([stats.tiktok.views, stats.youtube.views, stats.instagram.views]) ?? 0,
+    likes: knownSum([stats.tiktok.likes, stats.youtube.likes, stats.instagram.likes]) ?? 0,
+    comments: knownSum([stats.tiktok.comments, stats.youtube.comments, stats.instagram.comments]) ?? 0,
+    format: null,
+    duration: tiktok?.duration ?? null,
+    music: null,
+    rating: 0,
+    wins: 0,
+    losses: 0,
+    stats,
+  };
+}
+
+/**
+ * Folds the live feed into the saved clips for display: day/week/month
+ * aggregation, the daily total, top/best and the gallery all read the result.
+ * Saved rows are never mutated and nothing is persisted.
+ *
+ * - An item matching a saved clip (external id in the clip id/url, else
+ *   title/hook text containment with a 12h post-time guard for dated items)
+ *   updates that clip's channel numbers; live values win per field.
+ * - Unmatched Instagram/TikTok items of one creative (near-identical text,
+ *   posted within 12h) become one synthetic clip; remaining items become
+ *   their own synthetic clips, with stable ids so polls update in place.
+ *   TikTok synthetics have no link (the feed has none); Instagram/YouTube
+ *   synthetics link to the canonical reel/Shorts URL of their code/id.
+ * - YouTube items have no date: they adopt the day of a confidently matched
+ *   saved clip or dated twin. A YouTube item matching nothing stays undated
+ *   (posted_at "") — it still appears in the gallery, but is excluded from
+ *   day buckets rather than guessed into one.
+ *
+ * Matching is one-to-one per (clip, platform): when two live items claim the
+ * same slot (the same hook reposted), the closest in time wins and the other
+ * becomes its own clip, so no views are lost or double-counted.
+ */
+export function mergeLiveIntoClips(
+  savedClips: Clip[],
+  feed: LiveFeed | null,
+  now: Date = new Date(),
+): Clip[] {
+  if (!feed) return savedClips;
+
+  const referenceDate = feed.updated_at ? new Date(feed.updated_at) : now;
+  const reference = Number.isNaN(referenceDate.getTime()) ? now : referenceDate;
+  const entries = liveEntries(feed, reference);
+  if (entries.length === 0) return savedClips;
+
+  const clipTimes = savedClips.map((clip) => new Date(clip.posted_at).getTime());
+  const clipHookTokens = savedClips.map((clip) => textTokens(clip.hook));
+  const clipCaptionTokens = savedClips.map((clip) => textTokens(clip.caption));
+
+  type Candidate = {
+    entry: number;
+    clip: number;
+    tier: number;
+    score: number;
+    timeDiffMs: number;
+  };
+  const candidates: Candidate[] = [];
+  entries.forEach((entry, entryIdx) => {
+    savedClips.forEach((clip, clipIdx) => {
+      const entryMs = entry.iso ? new Date(entry.iso).getTime() : null;
+      const clipMs = clipTimes[clipIdx];
+      const timeDiffMs =
+        entryMs !== null && Number.isFinite(clipMs) ? Math.abs(entryMs - clipMs) : Number.POSITIVE_INFINITY;
+
+      if (
+        entry.externalId &&
+        (clip.id === entry.externalId ||
+          (clip.url?.includes(entry.externalId) ?? false) ||
+          (clip.video_embed_url?.includes(entry.externalId) ?? false))
+      ) {
+        candidates.push({ entry: entryIdx, clip: clipIdx, tier: 0, score: 2, timeDiffMs });
+        return;
+      }
+
+      const byHook = containment(entry.tokens, clipHookTokens[clipIdx] ?? new Set());
+      const byCaption = containment(entry.tokens, clipCaptionTokens[clipIdx] ?? new Set());
+      const best = byHook.score >= byCaption.score ? byHook : byCaption;
+      const tier = best.score >= 0.999 ? 1 : best.score >= DB_FUZZY_MIN ? 2 : null;
+      if (tier === null) return;
+      if (tier === 1 ? best.overlap < 2 : best.overlap < 3) return;
+      // Dated items must sit near the clip's post time to claim its slot;
+      // undated (YouTube) items rely on the text score alone.
+      if (entryMs !== null && !(timeDiffMs <= MATCH_TIME_GUARD_MS)) return;
+      candidates.push({ entry: entryIdx, clip: clipIdx, tier, score: best.score, timeDiffMs });
+    });
+  });
+
+  candidates.sort(
+    (a, b) =>
+      a.tier - b.tier || b.score - a.score || a.timeDiffMs - b.timeDiffMs || a.entry - b.entry || a.clip - b.clip,
+  );
+
+  const entryClip = new Map<number, number>();
+  const clipPlatformUsed = new Set<string>();
+  for (const candidate of candidates) {
+    if (entryClip.has(candidate.entry)) continue;
+    const slot = `${candidate.clip}:${entries[candidate.entry]?.platform}`;
+    if (clipPlatformUsed.has(slot)) continue;
+    entryClip.set(candidate.entry, candidate.clip);
+    clipPlatformUsed.add(slot);
+  }
+
+  /* Unmatched dated Instagram/TikTok pairs of one creative -> one group. */
+  const unmatchedDated = entries
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry, idx }) => !entryClip.has(idx) && entry.platform !== "youtube" && entry.iso !== null);
+  type PairCandidate = { a: number; b: number; score: number; timeDiffMs: number };
+  const pairCandidates: PairCandidate[] = [];
+  for (let i = 0; i < unmatchedDated.length; i += 1) {
+    for (let j = i + 1; j < unmatchedDated.length; j += 1) {
+      const left = unmatchedDated[i] as { entry: LiveEntry; idx: number };
+      const right = unmatchedDated[j] as { entry: LiveEntry; idx: number };
+      if (left.entry.platform === right.entry.platform) continue;
+      const { score } = containment(left.entry.tokens, right.entry.tokens);
+      if (score < GROUP_MIN) continue;
+      const timeDiffMs = Math.abs(
+        new Date(left.entry.iso as string).getTime() - new Date(right.entry.iso as string).getTime(),
+      );
+      if (timeDiffMs > MATCH_TIME_GUARD_MS) continue;
+      pairCandidates.push({ a: left.idx, b: right.idx, score, timeDiffMs });
+    }
+  }
+  pairCandidates.sort((a, b) => b.score - a.score || a.timeDiffMs - b.timeDiffMs || a.a - b.a || a.b - b.b);
+
+  const groups: number[][] = [];
+  const grouped = new Set<number>();
+  for (const pair of pairCandidates) {
+    if (grouped.has(pair.a) || grouped.has(pair.b)) continue;
+    grouped.add(pair.a);
+    grouped.add(pair.b);
+    groups.push([pair.a, pair.b]);
+  }
+
+  /* Undated YouTube items adopt a dated twin's clip/group when unambiguous. */
+  type AnchorTarget =
+    | { kind: "clip"; clip: number; entryIdxs: number[] }
+    | { kind: "group"; group: number[] };
+  const anchors: AnchorTarget[] = [];
+  savedClips.forEach((_, clipIdx) => {
+    const datedIdxs = entries
+      .map((entry, idx) => idx)
+      .filter((idx) => entryClip.get(idx) === clipIdx && entries[idx]?.iso !== null);
+    if (datedIdxs.length > 0) anchors.push({ kind: "clip", clip: clipIdx, entryIdxs: datedIdxs });
+  });
+  for (const group of groups) anchors.push({ kind: "group", group });
+
+  const youtubeAssigned = new Set<number>();
+  entries.forEach((entry, idx) => {
+    if (entry.platform !== "youtube" || entryClip.has(idx)) return;
+    const scored = anchors.map((target) => {
+      const idxs = target.kind === "clip" ? target.entryIdxs : target.group;
+      let best = 0;
+      for (const targetIdx of idxs) {
+        best = Math.max(best, containment(entry.tokens, entries[targetIdx]?.tokens ?? new Set()).score);
+      }
+      return { target, score: best };
+    });
+    scored.sort((a, b) => b.score - a.score);
+    const best = scored[0];
+    const second = scored[1]?.score ?? 0;
+    if (!best || best.score < ANCHOR_MIN || best.score - second < ANCHOR_MARGIN) return;
+    if (best.target.kind === "clip") {
+      const slot = `${best.target.clip}:youtube`;
+      if (clipPlatformUsed.has(slot)) return;
+      clipPlatformUsed.add(slot);
+      entryClip.set(idx, best.target.clip);
+      youtubeAssigned.add(idx);
+    } else {
+      if (best.target.group.some((member) => entries[member]?.platform === "youtube")) return;
+      best.target.group.push(idx);
+      youtubeAssigned.add(idx);
+    }
+  });
+
+  /* Remaining unmatched entries become singleton synthetic clips. */
+  entries.forEach((entry, idx) => {
+    if (entryClip.has(idx) || youtubeAssigned.has(idx) || grouped.has(idx)) return;
+    groups.push([idx]);
+    grouped.add(idx);
+  });
+
+  const entriesByClip = new Map<number, LiveEntry[]>();
+  for (const [entryIdx, clipIdx] of entryClip) {
+    const list = entriesByClip.get(clipIdx) ?? [];
+    list.push(entries[entryIdx] as LiveEntry);
+    entriesByClip.set(clipIdx, list);
+  }
+
+  const mergedSaved = savedClips.map((clip, clipIdx) => {
+    const assigned = entriesByClip.get(clipIdx);
+    if (!assigned || assigned.length === 0) return clip;
+    const ordered = [...assigned].sort((a, b) =>
+      (a.iso ?? "").localeCompare(b.iso ?? ""),
+    );
+    return ordered.reduce(applyEntryToClip, clip);
+  });
+
+  const synthetics = groups.map((group) =>
+    syntheticClip(group.map((idx) => entries[idx] as LiveEntry)),
+  );
+
+  return [...mergedSaved, ...synthetics];
 }
 
 /** Which platforms contributed live numbers to a merged channel set (for freshness labels). */

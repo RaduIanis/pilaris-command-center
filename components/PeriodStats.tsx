@@ -21,10 +21,11 @@ function orNoData(value: number | null, format: (n: number) => string): string {
 }
 
 /**
- * Day | Week | Month aggregation over the saved clip history (by post date,
- * Europe/Bucharest): window totals, per-platform views chart for the last
- * 14 days / 8 weeks / 6 months, and the same grouping as a table. Headline
- * current numbers live in the live views panel above; this panel is history.
+ * Day | Week | Month aggregation by post date (Europe/Bucharest) over the
+ * saved clips with the live feed folded in (see mergeLiveIntoClips): window
+ * totals, per-platform views chart for the last 14 days / 8 weeks / 6 months,
+ * and the same grouping as a table. Recomputed on every live poll, so today
+ * always shows its real numbers once the feed reports them.
  */
 export function PeriodStats({ periods }: { periods: Record<Period, PeriodBucket[]> }) {
   const [period, setPeriod] = useState<Period>("day");
@@ -36,7 +37,7 @@ export function PeriodStats({ periods }: { periods: Record<Period, PeriodBucket[
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Label>Stats by period</Label>
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-[11px] text-muted">saved history, by post date</span>
+          <span className="text-[11px] text-muted">by post date · live merged</span>
           <div
             role="group"
             aria-label="Period"

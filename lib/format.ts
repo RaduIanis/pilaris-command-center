@@ -12,6 +12,48 @@ export function formatNumber(value: number): string {
   return new Intl.NumberFormat("en").format(Math.round(value));
 }
 
+/**
+ * Characters of the exact (never abbreviated) rendering of a non-negative
+ * count, e.g. 17142 -> ["1", "7", ",", "1", "4", "2"]. Used by the odometer
+ * counter so every digit rolls on its own. Non-finite or negative input is
+ * clamped to 0 rather than inventing a sign.
+ */
+export function exactNumberChars(value: number): string[] {
+  const safe = Number.isFinite(value) && value > 0 ? value : 0;
+  return [...formatNumber(safe)];
+}
+
+export type OdometerColumn = {
+  /** "0".."9" for a digit column, or the separator character itself (e.g. ","). */
+  char: string;
+  /** The digit this column must settle on; null for separators. */
+  digit: number | null;
+  /** Position from the right (0 = units); null for separators. Stable across digit-count changes. */
+  positionFromRight: number | null;
+};
+
+/**
+ * Left-to-right columns for the odometer rendering of an exact count: every
+ * digit column knows both its digit and its position from the right, so the
+ * first (most significant) digit is never confused with the units column.
+ */
+export function odometerDigitColumns(value: number): OdometerColumn[] {
+  const chars = exactNumberChars(value);
+  const digitCount = chars.filter((char) => char >= "0" && char <= "9").length;
+  let digitIndex = -1;
+  return chars.map((char) => {
+    if (char < "0" || char > "9") {
+      return { char, digit: null, positionFromRight: null };
+    }
+    digitIndex += 1;
+    return {
+      char,
+      digit: Number(char),
+      positionFromRight: digitCount - 1 - digitIndex,
+    };
+  });
+}
+
 export function formatDelta(today: number, yesterday: number): {
   text: string;
   direction: "up" | "down" | "flat";
@@ -24,6 +66,12 @@ export function formatDelta(today: number, yesterday: number): {
   const direction = rounded > 0 ? "up" : rounded < 0 ? "down" : "flat";
   const sign = rounded > 0 ? "+" : rounded < 0 ? "-" : "";
   return { text: `${sign}${Math.abs(rounded).toFixed(1)}%`, direction };
+}
+
+/** Age label for a clip post time that may be unknown (empty/invalid = "unknown date", never a guessed age). */
+export function postedAgeLabel(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso || Number.isNaN(new Date(iso).getTime())) return "unknown date";
+  return timeAgo(iso, now);
 }
 
 export function timeAgo(iso: string | null, now = Date.now()): string {

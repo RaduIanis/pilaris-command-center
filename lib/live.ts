@@ -11,9 +11,12 @@ import { type Platform } from "./types";
  *     youtube:   { updated_at, items: [{ id, views, title, likes }] },
  *     tiktok:    { updated_at, items: [{ dur, title, date, views, likes, comments }] } }
  *
- * TikTok items carry only a display date ("Dec 15, 1:11 PM") and YouTube items
- * no date at all, so live items are only summed into current totals — they are
- * never bucketed by day. Every field is optional and tolerated as missing.
+ * TikTok items carry only a display date ("Dec 15, 1:11 PM", Bucharest wall
+ * time, no year) and YouTube items no date at all. Instagram and TikTok items
+ * are bucketed by their parsed post day; YouTube items are dated only by
+ * matching them to a saved clip or a dated item of the same creative (see
+ * lib/liveDates.ts and mergeLiveIntoClips in lib/liveMerge.ts). Every field
+ * is optional and tolerated as missing.
  */
 
 export const LIVE_FEED_URL = "https://stats.sneaky.cv/live.json";
@@ -36,6 +39,8 @@ export const LIVE_FIRST_FAILURE_RETRY_MS = 1_500;
 export type LiveIgItem = {
   code: string | null;
   taken_at: string | null;
+  /** Bucharest wall-clock post time from the feed ("2026-12-15 16:51"), when present. */
+  local: string | null;
   views: number | null;
   likes: number | null;
   comments: number | null;
@@ -51,7 +56,7 @@ export type LiveYtItem = {
 
 export type LiveTtItem = {
   title: string | null;
-  /** Display date from the feed ("Dec 15, 1:11 PM"). Kept verbatim, never parsed for bucketing. */
+  /** Display date from the feed ("Dec 15, 1:11 PM"), Bucharest wall time. Parsed for bucketing in lib/liveDates.ts. */
   date: string | null;
   dur: string | null;
   views: number | null;
@@ -116,6 +121,7 @@ function parseInstagram(value: unknown): LiveInstagram | null {
     items.push({
       code: strOrNull(entry.code),
       taken_at: strOrNull(entry.taken_at),
+      local: strOrNull(entry.local),
       views: numOrNull(entry.views),
       likes: numOrNull(entry.likes),
       comments: numOrNull(entry.comments),

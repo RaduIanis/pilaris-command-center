@@ -46,6 +46,36 @@ body {
   font-feature-settings: "tnum";
 }
 
+/* Odometer digits (components/OdometerNumber.tsx): one 0-9 strip per digit
+   column, translated by whole ems so only rolling digits move. */
+.odometer-cell {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+  vertical-align: top;
+}
+
+.odometer-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.odometer-digit {
+  height: 1em;
+  line-height: 1;
+}
+
+.odometer-sep {
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .odometer-strip {
+    transition: none;
+  }
+}
+
 input,
 textarea,
 button {

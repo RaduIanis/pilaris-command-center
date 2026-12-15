@@ -48,13 +48,23 @@ export function checkPassword(input: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+/** True when the request carries `Authorization: Bearer $INGEST_TOKEN`. */
+export function isIngestAuthorised(request: Request): boolean {
+  const expected = process.env.INGEST_TOKEN;
+  if (!expected) return false;
+  const header = request.headers.get("authorization") ?? "";
+  if (!header.startsWith("Bearer ")) return false;
+  const provided = header.slice("Bearer ".length).trim();
+  return safeEqual(provided, expected);
+}
+
 export async function isAuthed(): Promise<boolean> {
   const store = await cookies();
   return verifySessionToken(store.get(SESSION_COOKIE)?.value);
 }
 
 export function sessionCookieOptions(): {
-  httpOnly: true;
+  httpOnly: boolean;
   sameSite: "lax";
   secure: boolean;
   path: string;

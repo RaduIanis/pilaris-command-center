@@ -58,6 +58,16 @@ function parseClips(value: unknown): IngestBody["clips"] | string {
       const number = asNumber(entry[key]);
       if (number !== null) clip[key] = Math.max(0, Math.round(number));
     }
+    for (const key of ["views_tt", "views_shorts", "views_ig"] as const) {
+      if (entry[key] === undefined) continue;
+      if (entry[key] === null) {
+        clip[key] = null;
+        continue;
+      }
+      const number = asNumber(entry[key]);
+      if (number === null) return `clip ${id}: ${key} must be a number or null`;
+      clip[key] = Math.max(0, Math.round(number));
+    }
     out.push(clip);
   }
   return out;
@@ -95,8 +105,13 @@ function parseCrons(value: unknown): IngestBody["crons"] | string {
     if (entry.last_run !== undefined) cron.last_run = entry.last_run === null ? null : asIso(entry.last_run);
     if (entry.next_run !== undefined) cron.next_run = entry.next_run === null ? null : asIso(entry.next_run);
     if (entry.status !== undefined) {
-      if (entry.status !== "ok" && entry.status !== "failed" && entry.status !== "running") {
-        return `cron ${id}: status must be ok, failed or running`;
+      if (
+        entry.status !== "ok" &&
+        entry.status !== "failed" &&
+        entry.status !== "running" &&
+        entry.status !== "unknown"
+      ) {
+        return `cron ${id}: status must be ok, failed, running or unknown`;
       }
       cron.status = entry.status;
     }

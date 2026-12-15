@@ -1,7 +1,10 @@
 "use client";
 
+/* eslint-disable @next/next/no-img-element */
+
 import { useEffect, useRef } from "react";
 import type { Clip } from "@/lib/types";
+import { resolvePosterUrl, resolvePreview, type ResolvedMedia } from "@/lib/media";
 
 function embedLabel(url: string): string {
   let host = "";
@@ -17,10 +20,21 @@ function embedLabel(url: string): string {
 }
 
 /**
- * Lightbox with the native video player. 9:16 frame, no autoplay, closes on X, backdrop or Esc.
- * Nothing here navigates the page.
+ * Lightbox preview for a clip, 9:16 frame matching the vertical media.
+ * Manifest/stored MP4s play in a native <video> (controls, autoplay,
+ * muted, playsinline, loop, thumb as poster); YouTube-only clips embed
+ * the Short; anything else just shows the thumb large. Closes on X,
+ * backdrop or Esc. Nothing here navigates the page.
  */
-export function ClipPlayer({ clip, onClose }: { clip: Clip; onClose: () => void }) {
+export function ClipPlayer({
+  clip,
+  media = null,
+  onClose,
+}: {
+  clip: Clip;
+  media?: ResolvedMedia | null;
+  onClose: () => void;
+}) {
   const closeRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -40,13 +54,16 @@ export function ClipPlayer({ clip, onClose }: { clip: Clip; onClose: () => void 
     };
   }, [onClose]);
 
-  const embed = clip.video_embed_url;
+  const preview = resolvePreview(clip, media);
+  const poster = resolvePosterUrl(clip, media);
+  const external = clip.video_embed_url ?? clip.url;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Video: ${clip.hook}`}
+      data-clip-player={clip.id}
       className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 p-4"
       onClick={onClose}
     >
@@ -66,27 +83,52 @@ export function ClipPlayer({ clip, onClose }: { clip: Clip; onClose: () => void 
           </svg>
         </button>
 
-        <video
-          key={clip.id}
-          src={clip.video_url ?? undefined}
-          poster={clip.thumbnail_url ?? undefined}
-          controls
-          playsInline
-          preload="metadata"
-          className="aspect-[9/16] max-h-[78dvh] w-full rounded-panel border border-line bg-black object-contain"
-        />
+        {preview?.kind === "video" ? (
+          <video
+            key={clip.id}
+            ref={(element) => {
+              // React's muted prop does not reliably set the muted IDL
+              // attribute before autoplay decides; set it directly.
+              if (element) element.muted = true;
+            }}
+            src={preview.url}
+            poster={poster}
+            controls
+            autoPlay
+            muted
+            playsInline
+            loop
+            preload="auto"
+            className="aspect-[9/16] max-h-[78dvh] w-full rounded-panel border border-line bg-black object-contain"
+          />
+        ) : preview?.kind === "youtube" ? (
+          <iframe
+            key={clip.id}
+            src={`${preview.url}?autoplay=1&rel=0`}
+            title={clip.hook}
+            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+            allowFullScreen
+            className="aspect-[9/16] max-h-[78dvh] w-full rounded-panel border border-line bg-black"
+          />
+        ) : (
+          <img
+            src={poster}
+            alt=""
+            className="aspect-[9/16] max-h-[78dvh] w-full rounded-panel border border-line bg-black object-cover"
+          />
+        )}
 
         <div className="mt-3 w-full text-center">
           <p className="line-clamp-2 text-[13px] leading-snug text-soft">{clip.hook}</p>
-          {embed ? (
+          {external ? (
             <div className="mt-2 flex justify-center">
               <a
-                href={embed}
+                href={external}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="rounded-full border border-line px-3 py-[6px] text-[11px] uppercase tracking-[0.1em] text-muted transition-colors hover:border-lime/50 hover:text-lime"
               >
-                {embedLabel(embed)} ↗
+                {embedLabel(external)} ↗
               </a>
             </div>
           ) : null}

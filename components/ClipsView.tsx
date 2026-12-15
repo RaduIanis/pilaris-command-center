@@ -8,6 +8,8 @@ import { mergeLiveIntoClips, recentOrder } from "@/lib/liveMerge";
 import { winRate } from "@/lib/overview";
 import { channelRate, clipEngagement, hasChannelData } from "@/lib/stats";
 import { useLiveFeed } from "@/lib/useLiveFeed";
+import { findMediaForClip, hasPlayablePreview, type MediaManifest } from "@/lib/media";
+import { useMediaManifest } from "@/lib/useMediaManifest";
 import { ClipPlayer } from "./ClipPlayer";
 import { ClipReviewDrawer, type ReviewDraft } from "./ClipReviewDrawer";
 import { CopyButton } from "./CopyButton";
@@ -70,6 +72,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   // TikTok / Shorts / Instagram appear here without a reload, and ratings /
   // arena records on saved clips are preserved through the merge.
   const { feed, status, lastFetchedAt } = useLiveFeed();
+  const manifest = useMediaManifest();
   const displayClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
   // Recent (newest first) is the landing order: the newest clip is always
@@ -249,7 +252,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       ) : null}
 
       {mode === "arena" ? (
-        <Arena clips={clips} setClips={setClips} />
+        <Arena clips={clips} setClips={setClips} manifest={manifest} />
       ) : (
         <>
           <div className="mb-5 flex flex-wrap items-center gap-2">
@@ -318,11 +321,14 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
               {visible.map((clip) => {
                 const engagement = clipEngagement(clip.stats);
+                const media = findMediaForClip(clip, manifest);
                 return (
                   <article key={clip.id} className="panel overflow-hidden">
                     <Thumb
                       clip={clip}
-                      playable={Boolean(clip.video_url)}
+                      media={media}
+                      className="aspect-[4/5]"
+                      playable={hasPlayablePreview(clip, media)}
                       onPlay={() => setPlaying(clip)}
                     />
                     <div className="p-4">
@@ -465,7 +471,9 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
         </>
       )}
 
-      {playing ? <ClipPlayer clip={playing} onClose={() => setPlaying(null)} /> : null}
+      {playing ? (
+        <ClipPlayer clip={playing} media={findMediaForClip(playing, manifest)} onClose={() => setPlaying(null)} />
+      ) : null}
       {reviewing ? (
         <ClipReviewDrawer
           clip={reviewing}
@@ -481,9 +489,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
 function Arena({
   clips,
   setClips,
+  manifest,
 }: {
   clips: Clip[];
   setClips: Dispatch<SetStateAction<Clip[]>>;
+  manifest: MediaManifest | null;
 }) {
   const [pair, setPair] = useState<[string, string] | null>(() =>
     clips.length >= 2 ? [clips[0].id, clips[1].id] : null,
@@ -576,7 +586,7 @@ function Arena({
               onClick={() => vote(clip, opponent)}
               className="panel overflow-hidden text-left transition-colors hover:border-lime/40 disabled:opacity-60"
             >
-              <Thumb clip={clip} />
+              <Thumb clip={clip} media={findMediaForClip(clip, manifest)} />
               <div className="p-4">
                 <p className="text-[15px] leading-snug text-[#f2f2f4]">{clip.hook}</p>
                 <div className="mt-3 flex items-end justify-between">

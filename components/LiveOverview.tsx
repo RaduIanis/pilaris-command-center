@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useMemo, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { longDate, postedAgeLabel, timeAgo, clockTime } from "@/lib/format";
 import { liveUpdatedAt } from "@/lib/live";
 import { engagementTotals, mergeChannels, mergeLiveIntoClips, totalViewsOf } from "@/lib/liveMerge";
@@ -10,6 +10,9 @@ import { aggregateAllPeriods } from "@/lib/periods";
 import type { Clip, FunnelSnapshot, JobRun, Platform, Summary, Task } from "@/lib/types";
 import { PLATFORMS } from "@/lib/types";
 import { useLiveFeed } from "@/lib/useLiveFeed";
+import { findMediaForClip, hasPlayablePreview } from "@/lib/media";
+import { useMediaManifest } from "@/lib/useMediaManifest";
+import { ClipPlayer } from "./ClipPlayer";
 import { OdometerNumber } from "./OdometerNumber";
 import { FunnelPanel } from "./FunnelPanel";
 import { LiveIndicator } from "./LiveIndicator";
@@ -117,6 +120,8 @@ export function LiveOverview({
   funnel,
 }: LiveOverviewProps) {
   const { feed, status, lastFetchedAt } = useLiveFeed();
+  const manifest = useMediaManifest();
+  const [playing, setPlaying] = useState<Clip | null>(null);
 
   const mergedChannels = useMemo(() => mergeChannels(channels, feed), [channels, feed]);
   const totals = useMemo(() => engagementTotals(mergedChannels), [mergedChannels]);
@@ -236,21 +241,28 @@ export function LiveOverview({
           </div>
 
           {best ? (
-            <Link href="/clips" className="group mt-4 block">
+            <div className="mt-4">
               <div className="overflow-hidden rounded-xl border border-line">
-                <Thumb clip={best} />
+                <Thumb
+                  clip={best}
+                  media={findMediaForClip(best, manifest)}
+                  playable={hasPlayablePreview(best, findMediaForClip(best, manifest))}
+                  onPlay={() => setPlaying(best)}
+                />
               </div>
-              <p className="mt-4 text-[16px] leading-snug text-[#f2f2f4] group-hover:text-white">
-                {best.hook}
-              </p>
-              <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                <span className="tnum text-[22px] leading-none text-lime">
-                  <OdometerNumber value={best.views} />
-                </span>
-                <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
-                <span className="ml-auto text-[11px] text-muted">{channelSplit(best)}</span>
-              </div>
-            </Link>
+              <Link href="/clips" className="group block">
+                <p className="mt-4 text-[16px] leading-snug text-[#f2f2f4] group-hover:text-white">
+                  {best.hook}
+                </p>
+                <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <span className="tnum text-[22px] leading-none text-lime">
+                    <OdometerNumber value={best.views} />
+                  </span>
+                  <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
+                  <span className="ml-auto text-[11px] text-muted">{channelSplit(best)}</span>
+                </div>
+              </Link>
+            </div>
           ) : (
             <div className="mt-4">
               <EmptyState
@@ -288,34 +300,40 @@ export function LiveOverview({
           />
         ) : (
           <ol className="panel divide-y divide-line overflow-hidden">
-            {top.map((clip, index) => (
-              <li key={clip.id}>
-                <Link
-                  href="/clips"
-                  className="flex items-center gap-4 px-4 py-4 transition-colors hover:bg-[#15151a] sm:px-5"
-                >
-                  <span className="tnum w-6 shrink-0 text-[12px] text-muted">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <div className="hidden w-[104px] shrink-0 overflow-hidden rounded-lg border border-line sm:block">
-                    <Thumb clip={clip} compact />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] text-[#f2f2f4]">{clip.hook}</p>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-                      <span>{postedAgeLabel(clip.posted_at)}</span>
-                      <span>{channelSplit(clip)}</span>
+            {top.map((clip, index) => {
+              const media = findMediaForClip(clip, manifest);
+              return (
+                <li key={clip.id}>
+                  <div className="flex items-center gap-4 px-4 py-4 transition-colors hover:bg-[#15151a] sm:px-5">
+                    <span className="tnum w-6 shrink-0 text-[12px] text-muted">
+                      {String(index + 1).padStart(2, "0")}
+                    </span>
+                    <div className="hidden w-[104px] shrink-0 overflow-hidden rounded-lg border border-line sm:block">
+                      <Thumb
+                        clip={clip}
+                        media={media}
+                        compact
+                        playable={hasPlayablePreview(clip, media)}
+                        onPlay={() => setPlaying(clip)}
+                      />
+                    </div>
+                    <Link href="/clips" className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] text-[#f2f2f4]">{clip.hook}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                        <span>{postedAgeLabel(clip.posted_at)}</span>
+                        <span>{channelSplit(clip)}</span>
+                      </div>
+                    </Link>
+                    <div className="shrink-0 text-right">
+                      <div className="tnum text-[18px] leading-none text-lime">
+                        <OdometerNumber value={clip.views} />
+                      </div>
+                      <div className="mt-1 text-[10px] uppercase tracking-[0.1em] text-muted">views</div>
                     </div>
                   </div>
-                  <div className="shrink-0 text-right">
-                    <div className="tnum text-[18px] leading-none text-lime">
-                      <OdometerNumber value={clip.views} />
-                    </div>
-                    <div className="mt-1 text-[10px] uppercase tracking-[0.1em] text-muted">views</div>
-                  </div>
-                </Link>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ol>
         )}
       </section>
@@ -374,6 +392,10 @@ export function LiveOverview({
       <section className="mt-8">
         <TaskQueue initialTasks={tasks} />
       </section>
+
+      {playing ? (
+        <ClipPlayer clip={playing} media={findMediaForClip(playing, manifest)} onClose={() => setPlaying(null)} />
+      ) : null}
     </div>
   );
 }

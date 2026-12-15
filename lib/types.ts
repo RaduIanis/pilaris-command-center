@@ -14,6 +14,53 @@ export const PLATFORM_SHORT: Record<Platform, string> = {
   instagram: "IG",
 };
 
+/** Names accepted on ingest for each channel. "shorts" is the stored youtube channel. */
+export function normalizePlatform(value: unknown): Platform | null {
+  if (typeof value !== "string") return null;
+  const key = value.trim().toLowerCase();
+  if (key === "tiktok" || key === "tt") return "tiktok";
+  if (key === "youtube" || key === "yt" || key === "shorts" || key === "youtube_shorts") return "youtube";
+  if (key === "instagram" || key === "ig") return "instagram";
+  return null;
+}
+
+export function isPlatform(value: unknown): value is Platform {
+  return value === "tiktok" || value === "youtube" || value === "instagram";
+}
+
+/** Per-channel numbers for one clip. Every field is nullable: null = no data yet. */
+export type PlatformMetric = {
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+  reach: number | null;
+  impressions: number | null;
+};
+
+export type PlatformStats = Record<Platform, PlatformMetric>;
+
+export function emptyMetric(): PlatformMetric {
+  return { views: null, likes: null, comments: null, shares: null, saves: null, reach: null, impressions: null };
+}
+
+export function emptyStats(): PlatformStats {
+  return { tiktok: emptyMetric(), youtube: emptyMetric(), instagram: emptyMetric() };
+}
+
+export const METRIC_KEYS = [
+  "views",
+  "likes",
+  "comments",
+  "shares",
+  "saves",
+  "reach",
+  "impressions",
+] as const;
+
+export type MetricKey = (typeof METRIC_KEYS)[number];
+
 export type Clip = {
   id: string;
   platform: Platform;
@@ -22,6 +69,7 @@ export type Clip = {
   hook: string;
   caption: string | null;
   posted_at: string;
+  /** Sum of the known per-channel view counts. */
   views: number;
   likes: number;
   comments: number;
@@ -31,8 +79,19 @@ export type Clip = {
   rating: number;
   wins: number;
   losses: number;
-  /** Views per channel. `null` means no number has arrived yet. */
-  views_by_platform: Record<Platform, number | null>;
+  stats: PlatformStats;
+};
+
+/** One channel's numbers for one clip, as accepted by ingest. */
+export type ClipStatInput = {
+  platform: Platform;
+  views?: number | null;
+  likes?: number | null;
+  comments?: number | null;
+  shares?: number | null;
+  saves?: number | null;
+  reach?: number | null;
+  impressions?: number | null;
 };
 
 /** Shape accepted by the ingest endpoint. Only `id` is required. */
@@ -50,10 +109,17 @@ export type ClipInput = {
   format?: string | null;
   duration?: number | null;
   music?: string | null;
-  /** Per-channel view counts. Send null to clear one back to "no data yet". */
+  /** Legacy single-channel shortcuts. They write the `views` field of that channel. */
   views_tt?: number | null;
   views_shorts?: number | null;
   views_ig?: number | null;
+  /** Per-channel numbers. Entries are merged into the stored row for that channel. */
+  stats?: ClipStatInput[];
+  /** External https image URL. Stored in thumbnail_url. */
+  thumb_url?: string | null;
+  /** Base64 image (jpeg, png or webp). Stored as a data URL in thumbnail_url. */
+  thumb_b64?: string;
+  thumb_mime?: string;
 };
 
 export type Metric = {
@@ -110,6 +176,22 @@ export type BrandStats = {
   updated_at: string;
 };
 
+/** Account-level numbers per channel. Every field is nullable. */
+export type AccountStats = {
+  platform: Platform;
+  followers: number | null;
+  total_views: number | null;
+  total_likes: number | null;
+  updated_at: string;
+};
+
+export type AccountInput = {
+  platform: Platform;
+  followers?: number | null;
+  total_views?: number | null;
+  total_likes?: number | null;
+};
+
 export type JobRun = {
   id: number;
   cron_id: string;
@@ -120,13 +202,10 @@ export type JobRun = {
 
 export type IngestBody = {
   clips?: ClipInput[];
+  accounts?: AccountInput[];
   metrics?: MetricInput[];
   crons?: CronInput[];
   summary?: { date?: string; text: string };
   reply?: { thread_id?: string; text: string };
   stats?: { users?: number; servers?: number };
 };
-
-export function isPlatform(value: unknown): value is Platform {
-  return value === "tiktok" || value === "youtube" || value === "instagram";
-}

@@ -1,5 +1,5 @@
 import { Pool } from "pg";
-import { SCHEMA_SQL } from "./schema";
+import { BACKFILL_SQL, SCHEMA_SQL } from "./schema";
 import {
   seedClips,
   seedCrons,
@@ -10,19 +10,22 @@ import {
   seedSummaries,
   seedVotes,
 } from "./seed";
-import type { IngestReport, Store } from "./store";
+import type { AccountStatsMap, IngestReport, Store } from "./store";
 import type {
+  AccountStats,
   BrandStats,
   ChatMessage,
   Clip,
+  ClipStatInput,
   CronJob,
   IngestBody,
   JobRun,
   Metric,
   Platform,
+  PlatformStats,
   Summary,
 } from "./types";
-import { isPlatform } from "./types";
+import { emptyStats, isPlatform, METRIC_KEYS } from "./types";
 
 type SqlValue = string | number | null | Date;
 
@@ -61,6 +64,26 @@ type DbClip = {
   losses: string | number;
 };
 
+type DbClipStat = {
+  clip_id: string;
+  platform: string;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+  reach: number | null;
+  impressions: number | null;
+};
+
+type DbAccount = {
+  platform: string;
+  followers: number | null;
+  total_views: number | null;
+  total_likes: number | null;
+  updated_at: Date;
+};
+
 type DbMetric = { date: string; platform: string; views: number };
 type DbCron = {
   id: string;
@@ -86,7 +109,18 @@ function asPlatform(value: string): Platform {
   return isPlatform(value) ? value : "tiktok";
 }
 
-function toClip(row: DbClip): Clip {
+function statsForClip(clipId: string, rows: DbClipStat[]): PlatformStats {
+  const stats = emptyStats();
+  for (const row of rows) {
+    if (row.clip_id !== clipId) continue;
+    const platform = asPlatform(row.platform);
+    const current = stats[platform];
+    for (const key of METRIC_KEYS) current[key] = row[key];
+  }
+  return stats;
+}
+
+function toClip(row: DbClip, stats: PlatformStats): Clip {
   return {
     id: row.id,
     platform: asPlatform(row.platform),
@@ -104,11 +138,7 @@ function toClip(row: DbClip): Clip {
     rating: row.rating ?? 0,
     wins: Number(row.wins),
     losses: Number(row.losses),
-    views_by_platform: {
-      tiktok: row.tt_views,
-      youtube: row.shorts_views,
-      instagram: row.ig_views,
-    },
+    stats,
   };
 }
 
@@ -128,7 +158,13 @@ function toMessage(row: DbMessage): ChatMessage {
   };
 }
 
-type TableName = "clips" | "metrics" | "crons" | "summaries";
+type TableName =
+  | "clips"
+  | "metrics"
+  | "crons"
+  | "summaries"
+  | "clip_platform_stats"
+  | "account_stats";
 
 async function upsert(
   table: TableName,
@@ -143,7 +179,7 @@ async function upsert(
 
   const sql =
     updateCols.length === 0
-      ? `insert into ${table} (${payloadCols.join(", ")}) values (${placeholders.join(", ")}) on conflict (${keys.join(", ")}) do nothing`
+      ? `insert into ${table} (${payloadCols.join(", ")}) values (${placeholders.join(", ")}) on conflict (${keys.join(", ")}) do nothing returning (xmax = 0) as inserted`
       : `insert into ${table} (${payloadCols.join(", ")}) values (${placeholders.join(", ")}) on conflict (${keys.join(", ")}) do update set ${[
           ...updateCols.map((col) => `${col} = excluded.${col}`),
           "updated_at = now()",
@@ -153,6 +189,20 @@ async function upsert(
   return result.rows[0]?.inserted === true ? "created" : "updated";
 }
 
+/** Copies the per-channel view rows into the legacy columns and the clip total. */
+async function syncClipTotals(clipId: string): Promise<void> {
+  await pool().query(
+    `update clips c set
+       views = coalesce((select sum(s.views) from clip_platform_stats s where s.clip_id = c.id), 0),
+       tt_views = (select s.views from clip_platform_stats s where s.clip_id = c.id and s.platform = 'tiktok'),
+       shorts_views = (select s.views from clip_platform_stats s where s.clip_id = c.id and s.platform = 'youtube'),
+       ig_views = (select s.views from clip_platform_stats s where s.clip_id = c.id and s.platform = 'instagram'),
+       updated_at = now()
+     where c.id = $1`,
+    [clipId],
+  );
+}
+
 const CLIP_SELECT = `
   select c.id, c.platform, c.url, c.thumbnail_url, c.hook, c.caption, c.posted_at,
          c.views, c.likes, c.comments, c.format, c.duration, c.music, c.rating,
@@ -160,6 +210,11 @@ const CLIP_SELECT = `
          (select count(*) from arena_votes v where v.winner_id = c.id) as wins,
          (select count(*) from arena_votes v where v.loser_id = c.id) as losses
   from clips c
+`;
+
+const STAT_SELECT = `
+  select clip_id, platform, views, likes, comments, shares, saves, reach, impressions
+  from clip_platform_stats
 `;
 
 export function createPgStore(): Store {
@@ -253,6 +308,7 @@ export function createPgStore(): Store {
           ]);
         }
       }
+      await client.query(BACKFILL_SQL);
       await client.query("commit");
     } catch (error) {
       await client.query("rollback").catch(() => undefined);
@@ -262,6 +318,13 @@ export function createPgStore(): Store {
     }
   }
 
+  async function listStats(clipId?: string): Promise<DbClipStat[]> {
+    const result = clipId
+      ? await pool().query<DbClipStat>(`${STAT_SELECT} where clip_id = $1`, [clipId])
+      : await pool().query<DbClipStat>(STAT_SELECT);
+    return result.rows;
+  }
+
   const store: Store = {
     async init() {
       if (!initPromise) initPromise = doInit();
@@ -269,14 +332,20 @@ export function createPgStore(): Store {
     },
 
     async listClips() {
-      const result = await pool().query<DbClip>(`${CLIP_SELECT} order by c.posted_at desc`);
-      return result.rows.map(toClip);
+      const [clips, stats] = await Promise.all([
+        pool().query<DbClip>(`${CLIP_SELECT} order by c.posted_at desc`),
+        listStats(),
+      ]);
+      return clips.rows.map((row) => toClip(row, statsForClip(row.id, stats)));
     },
 
     async getClip(id) {
-      const result = await pool().query<DbClip>(`${CLIP_SELECT} where c.id = $1`, [id]);
-      const row = result.rows[0];
-      return row ? toClip(row) : null;
+      const [clips, stats] = await Promise.all([
+        pool().query<DbClip>(`${CLIP_SELECT} where c.id = $1`, [id]),
+        listStats(id),
+      ]);
+      const row = clips.rows[0];
+      return row ? toClip(row, statsForClip(row.id, stats)) : null;
     },
 
     async rateClip(id, rating) {
@@ -368,6 +437,25 @@ export function createPgStore(): Store {
       };
     },
 
+    async getAccountStats(): Promise<AccountStatsMap> {
+      const result = await pool().query<DbAccount>(
+        "select platform, followers, total_views, total_likes, updated_at from account_stats",
+      );
+      const map: AccountStatsMap = { tiktok: null, youtube: null, instagram: null };
+      for (const row of result.rows) {
+        const platform = asPlatform(row.platform);
+        const account: AccountStats = {
+          platform,
+          followers: row.followers,
+          total_views: row.total_views,
+          total_likes: row.total_likes,
+          updated_at: row.updated_at.toISOString(),
+        };
+        map[platform] = account;
+      }
+      return map;
+    },
+
     async listMessages(afterId) {
       const result = await pool().query<DbMessage>(
         `select id, thread_id, sender, text, status, created_at from messages
@@ -397,6 +485,8 @@ export function createPgStore(): Store {
     async ingest(body: IngestBody): Promise<IngestReport> {
       const report: IngestReport = {
         clips: { created: 0, updated: 0 },
+        clip_stats: 0,
+        accounts: { created: 0, updated: 0 },
         metrics: { created: 0, updated: 0 },
         crons: { created: 0, updated: 0 },
         summary: null,
@@ -418,26 +508,48 @@ export function createPgStore(): Store {
         if (clip.format !== undefined) data.format = clip.format;
         if (clip.duration !== undefined) data.duration = clip.duration;
         if (clip.music !== undefined) data.music = clip.music;
-        const channelKeys = ["views_tt", "views_shorts", "views_ig"] as const;
-        if (channelKeys.some((key) => clip[key] !== undefined)) {
-          const existing = await pool().query<{
-            tt_views: number | null;
-            shorts_views: number | null;
-            ig_views: number | null;
-          }>("select tt_views, shorts_views, ig_views from clips where id = $1", [clip.id]);
-          const row = existing.rows[0];
-          const tt = clip.views_tt !== undefined ? clip.views_tt : (row?.tt_views ?? null);
-          const shorts =
-            clip.views_shorts !== undefined ? clip.views_shorts : (row?.shorts_views ?? null);
-          const ig = clip.views_ig !== undefined ? clip.views_ig : (row?.ig_views ?? null);
-          if (clip.views_tt !== undefined) data.tt_views = clip.views_tt;
-          if (clip.views_shorts !== undefined) data.shorts_views = clip.views_shorts;
-          if (clip.views_ig !== undefined) data.ig_views = clip.views_ig;
-          // The clip total is always the sum of the known channel numbers.
-          data.views = (tt ?? 0) + (shorts ?? 0) + (ig ?? 0);
+
+        const legacy: Array<[Platform, number | null | undefined]> = [
+          ["tiktok", clip.views_tt],
+          ["youtube", clip.views_shorts],
+          ["instagram", clip.views_ig],
+        ];
+        const statInputs: ClipStatInput[] = [
+          ...(clip.stats ?? []),
+          ...legacy.flatMap(([platform, views]) =>
+            views === undefined ? [] : [{ platform, views }],
+          ),
+        ];
+
+        if (Object.keys(data).length > 1) {
+          const change = await upsert("clips", ["id"], data);
+          report.clips[change] += 1;
         }
-        const change = await upsert("clips", ["id"], data);
-        report.clips[change] += 1;
+
+        for (const stat of statInputs) {
+          const row: Record<string, SqlValue> = { clip_id: clip.id, platform: stat.platform };
+          for (const key of METRIC_KEYS) {
+            if (stat[key] !== undefined) row[key] = stat[key] ?? null;
+          }
+          await upsert("clip_platform_stats", ["clip_id", "platform"], row);
+          report.clip_stats += 1;
+        }
+
+        if (statInputs.length > 0) {
+          await syncClipTotals(clip.id);
+        } else if (clip.views !== undefined && Object.keys(data).length === 1) {
+          await upsert("clips", ["id"], data);
+          report.clips.updated += 1;
+        }
+      }
+
+      for (const account of body.accounts ?? []) {
+        const row: Record<string, SqlValue> = { platform: account.platform };
+        if (account.followers !== undefined) row.followers = account.followers;
+        if (account.total_views !== undefined) row.total_views = account.total_views;
+        if (account.total_likes !== undefined) row.total_likes = account.total_likes;
+        const change = await upsert("account_stats", ["platform"], row);
+        report.accounts[change] += 1;
       }
 
       for (const metric of body.metrics ?? []) {

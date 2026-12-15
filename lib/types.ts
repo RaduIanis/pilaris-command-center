@@ -225,6 +225,23 @@ export type JobRun = {
   ran_at: string;
 };
 
+/** One daily conversion-funnel snapshot (accounts created -> accounts with a server). */
+export type FunnelSnapshot = {
+  date: string;
+  users_total: number;
+  users_with_server: number;
+  servers_total: number;
+  updated_at: string;
+};
+
+/** Shape accepted by ingest for the funnel. `date` defaults to today when absent. */
+export type FunnelInput = {
+  date?: string;
+  users_total: number;
+  users_with_server: number;
+  servers_total: number;
+};
+
 export type IngestBody = {
   clips?: ClipInput[];
   accounts?: AccountInput[];
@@ -233,4 +250,5 @@ export type IngestBody = {
   summary?: { date?: string; text: string };
   reply?: { thread_id?: string; text: string };
   stats?: { users?: number; servers?: number };
+  funnel?: FunnelInput;
 };

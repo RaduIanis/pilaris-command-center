@@ -9,6 +9,7 @@ import {
   seedSummaries,
   seedVotes,
 } from "./seed";
+import { bucharestToday } from "./format";
 import type { AccountStatsMap, IngestReport, ReplyResult, Store, TaskResult } from "./store";
 import type {
   AccountStats,
@@ -18,6 +19,7 @@ import type {
   Clip,
   ClipStatInput,
   CronJob,
+  FunnelSnapshot,
   IngestBody,
   JobRun,
   Metric,
@@ -116,6 +118,13 @@ type DbTask = {
 };
 type DbRun = { id: string; cron_id: string; status: string; output: string; ran_at: Date };
 type DbStats = { users: number; servers: number; updated_at: Date };
+type DbFunnel = {
+  date: string;
+  users_total: number;
+  users_with_server: number;
+  servers_total: number;
+  updated_at: Date;
+};
 
 const CHAT_SELECT =
   "select id, role, body, created_at, status, answered_at, reply_to from chat_messages";
@@ -194,7 +203,8 @@ type TableName =
   | "crons"
   | "summaries"
   | "clip_platform_stats"
-  | "account_stats";
+  | "account_stats"
+  | "funnel_snapshots";
 
 async function upsert(
   table: TableName,
@@ -479,6 +489,21 @@ export function createPgStore(): Store {
       return map;
     },
 
+    async listFunnel(): Promise<FunnelSnapshot[]> {
+      const result = await pool().query<DbFunnel>(
+        "select to_char(date, 'YYYY-MM-DD') as date, users_total, users_with_server, servers_total, updated_at from funnel_snapshots order by date asc",
+      );
+      return result.rows.map(
+        (row): FunnelSnapshot => ({
+          date: row.date,
+          users_total: row.users_total,
+          users_with_server: row.users_with_server,
+          servers_total: row.servers_total,
+          updated_at: row.updated_at.toISOString(),
+        }),
+      );
+    },
+
     async listChat(afterId) {
       const result = await pool().query<DbChat>(
         `${CHAT_SELECT} where id > $1 order by id asc limit 500`,
@@ -626,6 +651,7 @@ export function createPgStore(): Store {
         summary: null,
         reply: null,
         stats: false,
+        funnel: null,
       };
 
       for (const clip of body.clips ?? []) {
@@ -731,6 +757,15 @@ export function createPgStore(): Store {
           [users, servers, body.stats.users !== undefined, body.stats.servers !== undefined],
         );
         report.stats = true;
+      }
+
+      if (body.funnel) {
+        report.funnel = await upsert("funnel_snapshots", ["date"], {
+          date: body.funnel.date ?? bucharestToday(),
+          users_total: body.funnel.users_total,
+          users_with_server: body.funnel.users_with_server,
+          servers_total: body.funnel.servers_total,
+        });
       }
 
       return report;

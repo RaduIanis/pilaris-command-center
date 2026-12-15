@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   Clip,
   CronJob,
+  FunnelSnapshot,
   IngestBody,
   JobRun,
   Metric,
@@ -23,6 +24,7 @@ export type IngestReport = {
   summary: "created" | "updated" | null;
   reply: { id: number } | null;
   stats: boolean;
+  funnel: "created" | "updated" | null;
 };
 
 export type AccountStatsMap = Record<Platform, AccountStats | null>;
@@ -47,6 +49,8 @@ export interface Store {
   listSummaries(): Promise<Summary[]>;
   getStats(): Promise<BrandStats>;
   getAccountStats(): Promise<AccountStatsMap>;
+  /** All funnel snapshots, oldest first. */
+  listFunnel(): Promise<FunnelSnapshot[]>;
   /** All chat messages newer than afterId, oldest first. */
   listChat(afterId: number): Promise<ChatMessage[]>;
   /** Owner message with status pending. */

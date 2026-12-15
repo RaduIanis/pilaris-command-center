@@ -117,3 +117,34 @@ export function formatDuration(seconds: number | null): string {
   if (seconds === null) return "--";
   return `0:${String(Math.round(seconds)).padStart(2, "0")}`;
 }
+
+/** Direction of a number change against its previous value. No previous value means no direction. */
+export function countDirection(
+  previous: number | null | undefined,
+  next: number,
+): "up" | "down" | "flat" {
+  if (previous === null || previous === undefined || !Number.isFinite(previous)) return "flat";
+  if (!Number.isFinite(next)) return "flat";
+  if (next > previous) return "up";
+  if (next < previous) return "down";
+  return "flat";
+}
+
+/** Classic ease-out cubic for count animations. Input is clamped to [0, 1]. */
+export function easeOutCubic(t: number): number {
+  const clamped = Math.min(1, Math.max(0, t));
+  return 1 - Math.pow(1 - clamped, 3);
+}
+
+/** "4s ago" / "2m ago" / "3h ago" / "1d ago" — second granularity for the live indicator. */
+export function secondsAgo(fromMs: number, nowMs = Date.now()): string {
+  if (!Number.isFinite(fromMs)) return "unknown";
+  const diff = Math.max(0, nowMs - fromMs);
+  const seconds = Math.floor(diff / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}

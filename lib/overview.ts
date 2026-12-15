@@ -9,31 +9,8 @@ import type {
 } from "./types";
 import { PLATFORMS } from "./types";
 
-const dayFmt = new Intl.DateTimeFormat("en-CA", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  timeZone: "Europe/Bucharest",
-});
-
-/** Bucharest calendar day for an ISO timestamp. */
-export function bucharestDay(iso: string): string {
-  return dayFmt.format(new Date(iso));
-}
-
-export type DaySeries = {
-  date: string;
-  tiktok: number | null;
-  youtube: number | null;
-  instagram: number | null;
-  total: number;
-};
-
-export type EngagementDay = {
-  date: string;
-  likes: number | null;
-  comments: number | null;
-};
+/** Bucharest calendar day for an ISO timestamp. Canonical home: lib/periods.ts. */
+export { bucharestDay } from "./periods";
 
 export type ChannelTotals = {
   platform: Platform;
@@ -51,10 +28,7 @@ export type ChannelTotals = {
 export type Overview = {
   totalViews: number;
   hasViews: boolean;
-  hasEngagement: boolean;
   channels: ChannelTotals[];
-  days: DaySeries[];
-  engagementDays: EngagementDay[];
   totals: {
     likes: number | null;
     comments: number | null;
@@ -73,10 +47,6 @@ type Sums = Partial<Record<keyof PlatformMetric, number | null>>;
 function addValue(current: number | null | undefined, value: number | null): number | null {
   if (value === null) return current ?? null;
   return (current ?? 0) + value;
-}
-
-function byDate(clips: Clip[]): string[] {
-  return Array.from(new Set(clips.map((clip) => bucharestDay(clip.posted_at)))).sort();
 }
 
 export function buildOverview(
@@ -138,45 +108,7 @@ export function buildOverview(
     saves: totalOf("saves"),
   };
 
-  /* Daily points by post date (Bucharest day), last 7 days that have clips. */
-  const dates = byDate(clips).slice(-7);
-  const days: DaySeries[] = dates.map((date) => {
-    const dayClips = clips.filter((clip) => bucharestDay(clip.posted_at) === date);
-    const value = (platform: Platform): number | null => {
-      let total: number | null = null;
-      for (const clip of dayClips) {
-        const views = clip.stats[platform].views;
-        if (views !== null) total = (total ?? 0) + views;
-      }
-      return total;
-    };
-    const tiktok = value("tiktok");
-    const youtube = value("youtube");
-    const instagram = value("instagram");
-    return {
-      date,
-      tiktok,
-      youtube,
-      instagram,
-      total: (tiktok ?? 0) + (youtube ?? 0) + (instagram ?? 0),
-    };
-  });
-
-  const engagementDays: EngagementDay[] = dates.map((date) => {
-    let likes: number | null = null;
-    let comments: number | null = null;
-    for (const clip of clips) {
-      if (bucharestDay(clip.posted_at) !== date) continue;
-      for (const platform of PLATFORMS) {
-        const metric = clip.stats[platform];
-        if (metric.likes !== null) likes = (likes ?? 0) + metric.likes;
-        if (metric.comments !== null) comments = (comments ?? 0) + metric.comments;
-      }
-    }
-    return { date, likes, comments };
-  });
-
-  const hasEngagement = totals.likes !== null || totals.comments !== null;
+  /* Day/week/month points by post date live in lib/periods.ts (aggregatePeriod). */
 
   const top = [...clips]
     .filter((clip) => clip.views > 0)
@@ -190,10 +122,7 @@ export function buildOverview(
   return {
     totalViews,
     hasViews,
-    hasEngagement,
     channels,
-    days,
-    engagementDays,
     totals,
     top,
     bestHook,

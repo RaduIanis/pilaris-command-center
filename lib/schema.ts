@@ -150,6 +150,16 @@ create table if not exists brand_stats (
   updated_at timestamptz not null default now()
 );
 
+-- Daily conversion-funnel snapshots (accounts -> accounts with a server).
+-- One row per date; ingest upserts by date.
+create table if not exists funnel_snapshots (
+  date date primary key,
+  users_total integer not null,
+  users_with_server integer not null,
+  servers_total integer not null,
+  updated_at timestamptz not null default now()
+);
+
 create index if not exists clips_posted_at_idx on clips (posted_at desc);
 create index if not exists messages_thread_idx on messages (thread_id, id);
 create index if not exists arena_votes_winner_idx on arena_votes (winner_id);

@@ -8,6 +8,7 @@ import {
   seedVotes,
 } from "./seed";
 import type { AccountStatsMap, ReplyResult, Store, TaskResult } from "./store";
+import { bucharestToday } from "./format";
 import type {
   AccountStats,
   BrandStats,
@@ -16,6 +17,7 @@ import type {
   ClipInput,
   ClipStatInput,
   CronJob,
+  FunnelSnapshot,
   IngestBody,
   JobRun,
   Metric,
@@ -128,6 +130,7 @@ export function createMemoryStore(): Store {
     youtube: null,
     instagram: null,
   };
+  let funnelSnapshots: FunnelSnapshot[] = [];
 
   function withRecord(clip: Row): Clip {
     return {
@@ -161,6 +164,7 @@ export function createMemoryStore(): Store {
       taskId = 1;
       votes = seedVotes();
       accounts = { tiktok: null, youtube: null, instagram: null };
+      funnelSnapshots = [];
     },
 
     async listClips() {
@@ -221,6 +225,12 @@ export function createMemoryStore(): Store {
         youtube: accounts.youtube ? { ...accounts.youtube } : null,
         instagram: accounts.instagram ? { ...accounts.instagram } : null,
       };
+    },
+
+    async listFunnel() {
+      return funnelSnapshots
+        .map((snapshot) => ({ ...snapshot }))
+        .sort((a, b) => a.date.localeCompare(b.date));
     },
 
     async listChat(afterId) {
@@ -330,6 +340,7 @@ export function createMemoryStore(): Store {
         summary: null as "created" | "updated" | null,
         reply: null as { id: number } | null,
         stats: false,
+        funnel: null as "created" | "updated" | null,
       };
 
       for (const input of body.clips ?? []) {
@@ -445,6 +456,25 @@ export function createMemoryStore(): Store {
         if (body.stats.servers !== undefined) stats.servers = body.stats.servers;
         stats.updated_at = new Date().toISOString();
         report.stats = true;
+      }
+
+      if (body.funnel) {
+        const date = body.funnel.date ?? bucharestToday();
+        const existing = funnelSnapshots.find((snapshot) => snapshot.date === date);
+        const snapshot: FunnelSnapshot = {
+          date,
+          users_total: body.funnel.users_total,
+          users_with_server: body.funnel.users_with_server,
+          servers_total: body.funnel.servers_total,
+          updated_at: new Date().toISOString(),
+        };
+        if (existing) {
+          Object.assign(existing, snapshot);
+          report.funnel = "updated";
+        } else {
+          funnelSnapshots.push(snapshot);
+          report.funnel = "created";
+        }
       }
 
       return report;

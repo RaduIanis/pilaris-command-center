@@ -1,3 +1,5 @@
+import { bucharestToday } from "./format";
+import { validateFunnelInput } from "./funnel";
 import {
   isPlatform,
   METRIC_KEYS,
@@ -322,10 +324,17 @@ export function parseIngestBody(input: unknown): ParseResult {
     touched = true;
   }
 
+  if (input.funnel !== undefined) {
+    const funnel = validateFunnelInput(input.funnel, bucharestToday());
+    if (!funnel.ok) return { ok: false, error: `funnel: ${funnel.error}` };
+    body.funnel = funnel.funnel;
+    touched = true;
+  }
+
   if (!touched) {
     return {
       ok: false,
-      error: "nothing to ingest: send clips, accounts, metrics, crons, summary, reply or stats",
+      error: "nothing to ingest: send clips, accounts, metrics, crons, summary, reply, stats or funnel",
     };
   }
 

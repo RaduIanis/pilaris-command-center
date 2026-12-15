@@ -16,6 +16,7 @@ A small private dashboard for the Pilaris Minecraft hosting brand. It shows live
 | `DASHBOARD_PASSWORD` | yes | The one password that opens the dashboard. |
 | `SESSION_SECRET` | yes | Signs the session cookie. Use a long random string. |
 | `PGSSL` | no | Set to `disable` only for a local Postgres without TLS. |
+| `LIVE_FEED_URL` | no | Overrides the live stats feed proxied by `/api/live`. Defaults to `https://stats.sneaky.cv/live.json`. |
 
 If `DATABASE_URL` is missing, or the database cannot be reached, the app falls back to an in-memory store. It loads the same data as the first-run seed (real Pilaris numbers, see below), but writes (ratings, votes, chat, ingest) only last as long as the server process. Set `DATABASE_URL` for real use.
 
@@ -58,6 +59,7 @@ The body accepts any subset of the keys below. Upserts are idempotent by id:
 - `summary` - `{ "date": "YYYY-MM-DD", "text": "..." }` (`date` defaults to today, UTC)
 - `reply` - `{ "text": "..." }`, optional `thread_id`: adds a Buffy message to the chat thread and attaches it to the oldest pending owner message, if there is one.
 - `stats` - `{ "users": 412, "servers": 86 }` (Pilaris brand stats shown on the overview)
+- `funnel` - one daily conversion snapshot: `{ "users_total": 120, "users_with_server": 34, "servers_total": 41, "date": "2026-12-15" }`. `date` is optional (`YYYY-MM-DD`, defaults to today, Europe/Bucharest). All three counts are required non-negative integers, and `users_with_server` may not exceed `users_total`. Snapshots are upserted by date (one row per day; re-sending a date updates it), so sending the same day twice is safe. The overview shows the latest snapshot's conversion (`users_with_server / users_total`) plus a trend line from the history. Validation errors return `400` with `funnel: ...` and write nothing.
 
 Only the fields you send are written. For an existing clip, the rating is never changed by ingest.
 
@@ -74,10 +76,13 @@ The response is a small report:
     "crons": { "created": 0, "updated": 0 },
     "summary": null,
     "reply": null,
-    "stats": false
+    "stats": false,
+    "funnel": null
   }
 }
 ```
+
+`funnel` in the report is `"created"`, `"updated"`, or `null` (not sent).
 
 `clip_stats` counts the channel rows written (one per `stats[]` entry, plus one per legacy `views_*` field).
 
@@ -94,7 +99,8 @@ curl -X POST https://your-app.vercel.app/api/ingest \
       "thumb_url": "https://client.sneaky.cv/thumbs/n12.jpg"
     }],
     "summary": { "date": "2026-12-14", "text": "TikTok doubled yesterday." },
-    "stats": { "users": 418, "servers": 87 }
+    "stats": { "users": 418, "servers": 87 },
+    "funnel": { "users_total": 418, "users_with_server": 96, "servers_total": 112 }
   }'
 ```
 
@@ -111,9 +117,24 @@ The clip card shows the image in a 16:9 frame with `object-cover`, so the centre
 
 ## Overview and clips
 
-- Overview: total views, views per channel (TikTok, Shorts, Instagram) with followers / account totals, likes / comments / shares / saves totals, best hook, top 3 clips by views, views per day per channel and engagement (likes + comments) per day, both grouped by Europe/Bucharest post date. Jobs strip, Pilaris stats, the daily note and the task queue stay at the bottom.
+- Overview: total views, views per channel (TikTok, Shorts, Instagram) with followers / account totals, likes / comments / shares / saves totals, best hook, top 3 clips by views. The headline numbers update live (see below) and animate when they change. Below them: the conversion funnel panel, a Day | Week | Month stats panel (window totals, per-platform bar chart for the last 14 days / 8 weeks / 6 months, and the same grouping as a table; aggregation is by Europe/Bucharest post date over the saved history), then the jobs strip, Pilaris stats, the daily note and the task queue.
 - Clips: one metric row per channel (views, likes, comments, shares, saves, engagement % = (likes + comments) / views), clip total and overall engagement, real thumbnail, rating, arena record. Filters: All / TikTok / Shorts / Instagram (only clips with data on that channel) and sort by Views, Engagement or Recent. Search matches the hook or format.
 - A dash (—) always means "no data yet"; zero is only shown when a real zero was sent.
+
+## Live data
+
+`GET /api/live` (session cookie) proxies `https://stats.sneaky.cv/live.json` (override with `LIVE_FEED_URL`), fetched fresh on every request with a 5 second timeout and `Cache-Control: no-store` on both sides. On success it returns `{ "ok": true, "feed": { ... }, "fetched_at": "..." }` where `feed` is the parsed upstream payload — every field optional, numbers as integers, missing values as `null`. When the source is unreachable, times out, returns non-200, or sends invalid JSON, it returns `502` with `{ "ok": false, "error": "..." }` (nothing stale is served). Without a session cookie it returns `401`.
+
+The overview polls `/api/live` every 15 seconds (pausing while the tab is hidden, resuming immediately when it becomes visible again, and backing off exponentially — 5s, 10s, 20s, 40s, capped at 60s — after failures). A small indicator in the page header shows `live · updated 4s ago` ticking each second, `live paused` while hidden, or `reconnecting` while polls fail. Numbers show a skeleton until the first poll settles.
+
+Merge precedence on the overview (live over saved, per field; saved rows are history and never rewritten):
+
+- Views / likes / comments per channel come from the live item sums when the feed reports them — except Instagram, whose account-level `total_views` / `total_likes` win over its item sums.
+- Instagram followers and account totals come from the live account fields. TikTok and YouTube have no account fields in the feed, so their saved values stand.
+- Shares and saves always come from saved data (the feed reports neither).
+- The Day | Week | Month panel always aggregates the saved clip history by post date; live items carry no reliable dates on TikTok/YouTube and are never bucketed.
+
+Animated numbers: `CountUp` eases between values over 700ms with a small up/down arrow and green/red tint against the previous value. `prefers-reduced-motion` disables the animation and the arrow.
 
 ## Chat
 
@@ -224,7 +245,7 @@ When a clip has `video_url`, its thumbnail shows a play button (on hover on desk
 - Command bar: `Ctrl + K` or `Cmd + K` (or the Search button in the sidebar) opens a palette that searches clips by hook, caption or format, jumps to Overview / Clips / Schedule / Chat, starts the CSV export, and copies a clip's hook or caption. Arrow keys move, Enter runs, Esc closes.
 - Copy buttons: every clip card has "Copy hook" and, when a caption exists, "Copy caption".
 - CSV export: `GET /api/clips/export` (session cookie) downloads `pilaris-clips-<YYYY-MM-DD>.csv`, one row per clip. Columns: `id, posted_at, hook, caption, format, duration_seconds, total_views`, then `<channel>_views, <channel>_likes, <channel>_comments, <channel>_shares, <channel>_saves` for `tiktok`, `shorts` and `instagram`, then `rating, arena_wins, arena_losses, video_url, video_embed_url`. An empty cell means no data yet.
-- Large totals on the Overview count up once when the page loads (reduced-motion settings turn this off).
+- Large totals on the Overview count up when the page loads and ease to each new live value as polls arrive, with an up/down arrow against the previous value (reduced-motion settings turn this off).
 
 ## Rating and arena
 
@@ -272,11 +293,22 @@ arena_votes (id bigserial pk, winner_id text references clips(id),
 job_runs (id bigserial pk, cron_id text, status text, output text, ran_at timestamptz)
 
 brand_stats (id text pk, users int, servers int, updated_at timestamptz)
+
+funnel_snapshots (date date pk, users_total int, users_with_server int,
+                   servers_total int, updated_at timestamptz)
 ```
 
 In `clip_platform_stats`, a `NULL` metric means "no data yet". Platform values are `tiktok`, `youtube` and `instagram` (`shorts` on ingest maps to `youtube`). The legacy columns `clips.tt_views`, `shorts_views` and `ig_views` are kept in sync from this table, so old readers still work.
 
 The full SQL lives in `lib/schema.ts`.
+
+## Tests
+
+```bash
+npm test   # vitest run, no network, no database
+```
+
+The suite covers period bucketing and aggregation (day/week/month boundaries in Europe/Bucharest, views/likes/comments/average/best clip), funnel validation and conversion math (including divide-by-zero → "no data"), live feed parsing and merge precedence, the count-direction/easing helpers, and memory-store regressions for ingest, chat replies and the task queue.
 
 ## Local run
 

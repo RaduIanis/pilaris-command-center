@@ -40,6 +40,10 @@ alter table clips add column if not exists tt_views integer;
 alter table clips add column if not exists shorts_views integer;
 alter table clips add column if not exists ig_views integer;
 
+-- Video preview. video_url is a public mp4; video_embed_url is an optional watch link.
+alter table clips add column if not exists video_url text;
+alter table clips add column if not exists video_embed_url text;
+
 -- Per-channel numbers for one clip. Every metric is nullable: null = no data yet.
 create table if not exists clip_platform_stats (
   clip_id text not null references clips(id) on delete cascade,
@@ -98,6 +102,32 @@ create table if not exists messages (
   created_at timestamptz not null default now()
 );
 
+-- Owner <-> Buffy chat thread. One row per message; a Buffy reply points at its owner message.
+create table if not exists chat_messages (
+  id bigserial primary key,
+  role text not null check (role in ('owner', 'buffy')),
+  body text not null,
+  created_at timestamptz not null default now(),
+  status text not null default 'pending' check (status in ('pending', 'answered')),
+  answered_at timestamptz,
+  reply_to bigint references chat_messages(id) on delete set null
+);
+
+create index if not exists chat_messages_role_status_idx on chat_messages (role, status, id);
+create unique index if not exists chat_messages_reply_to_uniq on chat_messages (reply_to) where reply_to is not null;
+
+-- Short tasks the owner queues for Buffy.
+create table if not exists tasks (
+  id bigserial primary key,
+  body text not null,
+  status text not null default 'pending' check (status in ('pending', 'done')),
+  result text,
+  created_at timestamptz not null default now(),
+  done_at timestamptz
+);
+
+create index if not exists tasks_status_idx on tasks (status, id);
+
 create table if not exists arena_votes (
   id bigserial primary key,
   winner_id text not null references clips(id) on delete cascade,
@@ -125,6 +155,30 @@ create index if not exists messages_thread_idx on messages (thread_id, id);
 create index if not exists arena_votes_winner_idx on arena_votes (winner_id);
 create index if not exists arena_votes_loser_idx on arena_votes (loser_id);
 create index if not exists clip_platform_stats_platform_idx on clip_platform_stats (platform);
+
+-- One-time copy of the old messages table into chat_messages (ids are kept).
+insert into chat_messages (id, role, body, created_at, status, answered_at)
+select m.id,
+       case when m.sender = 'owner' then 'owner' else 'buffy' end,
+       m.text,
+       m.created_at,
+       case when m.sender = 'owner' and m.status = 'open' then 'pending' else 'answered' end,
+       case when m.sender = 'owner' and m.status = 'open' then null else m.created_at end
+from messages m
+where not exists (select 1 from chat_messages c where c.id = m.id)
+  and not exists (select 1 from chat_messages c where c.body = m.text and c.created_at = m.created_at);
+
+do $$
+declare m bigint;
+        s bigint;
+        called boolean;
+begin
+  select coalesce(max(id), 0) into m from chat_messages;
+  select last_value, is_called into s, called from chat_messages_id_seq;
+  if (m > 0 and (not called or m > s)) then
+    perform setval('chat_messages_id_seq', m, true);
+  end if;
+end $$;
 
 ${BACKFILL_SQL}
 `;

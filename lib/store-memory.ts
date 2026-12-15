@@ -8,20 +8,23 @@ import {
   seedSummaries,
   seedVotes,
 } from "./seed";
-import type { Store } from "./store";
+import type { AccountStatsMap, Store } from "./store";
 import type {
+  AccountStats,
   BrandStats,
   ChatMessage,
   Clip,
   ClipInput,
+  ClipStatInput,
   CronJob,
   IngestBody,
   JobRun,
   Metric,
   Platform,
+  PlatformStats,
   Summary,
 } from "./types";
-import { isPlatform } from "./types";
+import { emptyStats, isPlatform, METRIC_KEYS } from "./types";
 
 type Row = {
   id: string;
@@ -38,18 +41,43 @@ type Row = {
   duration: number | null;
   music: string | null;
   rating: number;
-  tt_views: number | null;
-  shorts_views: number | null;
-  ig_views: number | null;
+  stats: PlatformStats;
 };
 
 type Vote = { winnerId: string; loserId: string };
 
+function cloneStats(stats: PlatformStats): PlatformStats {
+  return {
+    tiktok: { ...stats.tiktok },
+    youtube: { ...stats.youtube },
+    instagram: { ...stats.instagram },
+  };
+}
+
+function totalViews(stats: PlatformStats): number {
+  let total = 0;
+  for (const metric of Object.values(stats)) total += metric.views ?? 0;
+  return total;
+}
+
+function applyStat(stats: PlatformStats, input: ClipStatInput): void {
+  const metric = stats[input.platform];
+  for (const key of METRIC_KEYS) {
+    if (input[key] !== undefined) metric[key] = input[key] ?? null;
+  }
+}
+
 function cloneClip(input: ClipInput & { rating?: number | null }): Row {
-  const tt = input.views_tt ?? null;
-  const shorts = input.views_shorts ?? null;
-  const ig = input.views_ig ?? null;
-  const channelTotal = (tt ?? 0) + (shorts ?? 0) + (ig ?? 0);
+  const stats = emptyStats();
+  const legacy: Array<[Platform, number | null | undefined]> = [
+    ["tiktok", input.views_tt],
+    ["youtube", input.views_shorts],
+    ["instagram", input.views_ig],
+  ];
+  for (const [platform, value] of legacy) {
+    if (value !== undefined) stats[platform].views = value;
+  }
+  for (const stat of input.stats ?? []) applyStat(stats, stat);
   return {
     id: input.id,
     platform: input.platform ?? "tiktok",
@@ -58,16 +86,24 @@ function cloneClip(input: ClipInput & { rating?: number | null }): Row {
     hook: input.hook ?? "",
     caption: input.caption ?? null,
     posted_at: input.posted_at ?? new Date().toISOString(),
-    views: input.views ?? channelTotal,
+    views: totalViews(stats),
     likes: input.likes ?? 0,
     comments: input.comments ?? 0,
     format: input.format ?? null,
     duration: input.duration ?? null,
     music: input.music ?? null,
     rating: input.rating ?? 0,
-    tt_views: tt,
-    shorts_views: shorts,
-    ig_views: ig,
+    stats,
+  };
+}
+
+function emptyAccount(platform: Platform): AccountStats {
+  return {
+    platform,
+    followers: null,
+    total_views: null,
+    total_likes: null,
+    updated_at: new Date().toISOString(),
   };
 }
 
@@ -81,18 +117,19 @@ export function createMemoryStore(): Store {
   let stats: BrandStats = { users: 0, servers: 0, updated_at: new Date().toISOString() };
   let messages: ChatMessage[] = [];
   let messageId = 1;
+  let accounts: Record<Platform, AccountStats | null> = {
+    tiktok: null,
+    youtube: null,
+    instagram: null,
+  };
 
   function withRecord(clip: Row): Clip {
     return {
       ...clip,
+      stats: cloneStats(clip.stats),
       rating: clip.rating,
       wins: votes.filter((vote) => vote.winnerId === clip.id).length,
       losses: votes.filter((vote) => vote.loserId === clip.id).length,
-      views_by_platform: {
-        tiktok: clip.tt_views,
-        youtube: clip.shorts_views,
-        instagram: clip.ig_views,
-      },
     };
   }
 
@@ -118,6 +155,7 @@ export function createMemoryStore(): Store {
         id: messageId++,
       }));
       votes = seedVotes();
+      accounts = { tiktok: null, youtube: null, instagram: null };
     },
 
     async listClips() {
@@ -172,6 +210,14 @@ export function createMemoryStore(): Store {
       return stats;
     },
 
+    async getAccountStats(): Promise<AccountStatsMap> {
+      return {
+        tiktok: accounts.tiktok ? { ...accounts.tiktok } : null,
+        youtube: accounts.youtube ? { ...accounts.youtube } : null,
+        instagram: accounts.instagram ? { ...accounts.instagram } : null,
+      };
+    },
+
     async listMessages(afterId) {
       return messages.filter((message) => message.id > afterId);
     },
@@ -192,6 +238,8 @@ export function createMemoryStore(): Store {
     async ingest(body: IngestBody) {
       const report = {
         clips: { created: 0, updated: 0 },
+        clip_stats: 0,
+        accounts: { created: 0, updated: 0 },
         metrics: { created: 0, updated: 0 },
         crons: { created: 0, updated: 0 },
         summary: null as "created" | "updated" | null,
@@ -201,36 +249,54 @@ export function createMemoryStore(): Store {
 
       for (const input of body.clips ?? []) {
         const existing = clips.find((clip) => clip.id === input.id);
+        const legacy: Array<[Platform, number | null | undefined]> = [
+          ["tiktok", input.views_tt],
+          ["youtube", input.views_shorts],
+          ["instagram", input.views_ig],
+        ];
+        const hasChannelInput =
+          Boolean(input.stats && input.stats.length > 0) || legacy.some(([, value]) => value !== undefined);
+
         if (existing) {
-          const next: Row = { ...existing };
+          const next: Row = { ...existing, stats: cloneStats(existing.stats) };
           if (input.platform !== undefined) next.platform = input.platform;
           if (input.url !== undefined) next.url = input.url;
           if (input.thumbnail_url !== undefined) next.thumbnail_url = input.thumbnail_url;
           if (input.hook !== undefined) next.hook = input.hook;
           if (input.caption !== undefined) next.caption = input.caption;
           if (input.posted_at !== undefined) next.posted_at = input.posted_at;
-          if (input.views !== undefined) next.views = input.views;
           if (input.likes !== undefined) next.likes = input.likes;
           if (input.comments !== undefined) next.comments = input.comments;
           if (input.format !== undefined) next.format = input.format;
           if (input.duration !== undefined) next.duration = input.duration;
           if (input.music !== undefined) next.music = input.music;
-          if (input.views_tt !== undefined) next.tt_views = input.views_tt;
-          if (input.views_shorts !== undefined) next.shorts_views = input.views_shorts;
-          if (input.views_ig !== undefined) next.ig_views = input.views_ig;
-          if (
-            input.views_tt !== undefined ||
-            input.views_shorts !== undefined ||
-            input.views_ig !== undefined
-          ) {
-            next.views = (next.tt_views ?? 0) + (next.shorts_views ?? 0) + (next.ig_views ?? 0);
+          for (const [platform, value] of legacy) {
+            if (value !== undefined) next.stats[platform].views = value;
           }
+          for (const stat of input.stats ?? []) applyStat(next.stats, stat);
+          next.views = totalViews(next.stats);
+          if (input.views !== undefined && !hasChannelInput) next.views = input.views;
           Object.assign(existing, next);
           report.clips.updated += 1;
         } else {
-          clips.push(cloneClip(input));
+          const created = cloneClip(input);
+          if (input.views !== undefined && !hasChannelInput) created.views = input.views;
+          clips.push(created);
           report.clips.created += 1;
         }
+        if (hasChannelInput) report.clip_stats += 1;
+      }
+
+      for (const account of body.accounts ?? []) {
+        const current = accounts[account.platform];
+        const base: AccountStats = current ? { ...current } : emptyAccount(account.platform);
+        if (account.followers !== undefined) base.followers = account.followers;
+        if (account.total_views !== undefined) base.total_views = account.total_views;
+        if (account.total_likes !== undefined) base.total_likes = account.total_likes;
+        base.updated_at = new Date().toISOString();
+        accounts[account.platform] = base;
+        if (current) report.accounts.updated += 1;
+        else report.accounts.created += 1;
       }
 
       for (const input of body.metrics ?? []) {

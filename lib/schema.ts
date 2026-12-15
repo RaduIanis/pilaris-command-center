@@ -1,3 +1,17 @@
+export const BACKFILL_SQL = `
+insert into clip_platform_stats (clip_id, platform, views)
+select id, 'tiktok', tt_views from clips where tt_views is not null
+on conflict (clip_id, platform) do update set views = excluded.views where clip_platform_stats.views is null;
+
+insert into clip_platform_stats (clip_id, platform, views)
+select id, 'youtube', shorts_views from clips where shorts_views is not null
+on conflict (clip_id, platform) do update set views = excluded.views where clip_platform_stats.views is null;
+
+insert into clip_platform_stats (clip_id, platform, views)
+select id, 'instagram', ig_views from clips where ig_views is not null
+on conflict (clip_id, platform) do update set views = excluded.views where clip_platform_stats.views is null;
+`;
+
 export const SCHEMA_SQL = `
 create table if not exists clips (
   id text primary key,
@@ -21,10 +35,34 @@ create table if not exists clips (
   updated_at timestamptz not null default now()
 );
 
--- Per-channel view counts. null means no number has arrived yet.
+-- Legacy per-channel view shortcuts. null means no number has arrived yet.
 alter table clips add column if not exists tt_views integer;
 alter table clips add column if not exists shorts_views integer;
 alter table clips add column if not exists ig_views integer;
+
+-- Per-channel numbers for one clip. Every metric is nullable: null = no data yet.
+create table if not exists clip_platform_stats (
+  clip_id text not null references clips(id) on delete cascade,
+  platform text not null,
+  views integer,
+  likes integer,
+  comments integer,
+  shares integer,
+  saves integer,
+  reach integer,
+  impressions integer,
+  updated_at timestamptz not null default now(),
+  primary key (clip_id, platform)
+);
+
+-- Account-level numbers per channel. Every metric is nullable.
+create table if not exists account_stats (
+  platform text primary key,
+  followers integer,
+  total_views integer,
+  total_likes integer,
+  updated_at timestamptz not null default now()
+);
 
 create table if not exists metrics (
   date date not null,
@@ -86,4 +124,7 @@ create index if not exists clips_posted_at_idx on clips (posted_at desc);
 create index if not exists messages_thread_idx on messages (thread_id, id);
 create index if not exists arena_votes_winner_idx on arena_votes (winner_id);
 create index if not exists arena_votes_loser_idx on arena_votes (loser_id);
+create index if not exists clip_platform_stats_platform_idx on clip_platform_stats (platform);
+
+${BACKFILL_SQL}
 `;

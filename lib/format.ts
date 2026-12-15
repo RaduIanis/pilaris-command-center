@@ -101,6 +101,18 @@ export function todayIso(): string {
   return isoDay(new Date());
 }
 
+const bucharestDayFmt = new Intl.DateTimeFormat("en-CA", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  timeZone: "Europe/Bucharest",
+});
+
+/** Calendar day in Bucharest as YYYY-MM-DD. */
+export function bucharestToday(from = new Date()): string {
+  return bucharestDayFmt.format(from);
+}
+
 export function formatDuration(seconds: number | null): string {
   if (seconds === null) return "--";
   return `0:${String(Math.round(seconds)).padStart(2, "0")}`;

@@ -8,6 +8,7 @@ import {
   seedRuns,
   seedStats,
   seedSummaries,
+  seedVotes,
 } from "./seed";
 import type { IngestReport, Store } from "./store";
 import type {
@@ -53,6 +54,9 @@ type DbClip = {
   duration: number | null;
   music: string | null;
   rating: number | null;
+  tt_views: number | null;
+  shorts_views: number | null;
+  ig_views: number | null;
   wins: string | number;
   losses: string | number;
 };
@@ -100,11 +104,17 @@ function toClip(row: DbClip): Clip {
     rating: row.rating ?? 0,
     wins: Number(row.wins),
     losses: Number(row.losses),
+    views_by_platform: {
+      tiktok: row.tt_views,
+      youtube: row.shorts_views,
+      instagram: row.ig_views,
+    },
   };
 }
 
 function toCronStatus(value: string): CronJob["status"] {
-  return value === "failed" || value === "running" ? value : "ok";
+  if (value === "failed" || value === "running" || value === "unknown") return value;
+  return "ok";
 }
 
 function toMessage(row: DbMessage): ChatMessage {
@@ -146,6 +156,7 @@ async function upsert(
 const CLIP_SELECT = `
   select c.id, c.platform, c.url, c.thumbnail_url, c.hook, c.caption, c.posted_at,
          c.views, c.likes, c.comments, c.format, c.duration, c.music, c.rating,
+         c.tt_views, c.shorts_views, c.ig_views,
          (select count(*) from arena_votes v where v.winner_id = c.id) as wins,
          (select count(*) from arena_votes v where v.loser_id = c.id) as losses
   from clips c
@@ -163,9 +174,13 @@ export function createPgStore(): Store {
       const count = await client.query<{ count: number }>("select count(*)::int as count from clips");
       if ((count.rows[0]?.count ?? 0) === 0) {
         for (const clip of seedClips()) {
+          const tt = clip.views_tt ?? null;
+          const shorts = clip.views_shorts ?? null;
+          const ig = clip.views_ig ?? null;
+          const total = (tt ?? 0) + (shorts ?? 0) + (ig ?? 0);
           await client.query(
-            `insert into clips (id, platform, url, thumbnail_url, hook, caption, posted_at, views, likes, comments, format, duration, music, rating)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+            `insert into clips (id, platform, url, thumbnail_url, hook, caption, posted_at, views, likes, comments, format, duration, music, rating, tt_views, shorts_views, ig_views)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
             [
               clip.id,
               clip.platform ?? "tiktok",
@@ -174,13 +189,16 @@ export function createPgStore(): Store {
               clip.hook ?? "",
               clip.caption ?? null,
               clip.posted_at ? new Date(clip.posted_at) : new Date(),
-              clip.views ?? 0,
+              clip.views ?? total,
               clip.likes ?? 0,
               clip.comments ?? 0,
               clip.format ?? null,
               clip.duration ?? null,
               clip.music ?? null,
               clip.rating ?? null,
+              tt,
+              shorts,
+              ig,
             ],
           );
         }
@@ -228,15 +246,10 @@ export function createPgStore(): Store {
           `insert into brand_stats (id, users, servers) values ('main', $1, $2)`,
           [seedStats().users, seedStats().servers],
         );
-        for (const [winner, loser] of [
-          ["clip_float_base", "clip_redstone_door"],
-          ["clip_float_base", "clip_rate_spawn"],
-          ["clip_redstone_door", "clip_rate_spawn"],
-          ["clip_pvp_duel", "clip_hide_players"],
-        ]) {
+        for (const vote of seedVotes()) {
           await client.query("insert into arena_votes (winner_id, loser_id) values ($1, $2)", [
-            winner,
-            loser,
+            vote.winnerId,
+            vote.loserId,
           ]);
         }
       }
@@ -405,6 +418,24 @@ export function createPgStore(): Store {
         if (clip.format !== undefined) data.format = clip.format;
         if (clip.duration !== undefined) data.duration = clip.duration;
         if (clip.music !== undefined) data.music = clip.music;
+        const channelKeys = ["views_tt", "views_shorts", "views_ig"] as const;
+        if (channelKeys.some((key) => clip[key] !== undefined)) {
+          const existing = await pool().query<{
+            tt_views: number | null;
+            shorts_views: number | null;
+            ig_views: number | null;
+          }>("select tt_views, shorts_views, ig_views from clips where id = $1", [clip.id]);
+          const row = existing.rows[0];
+          const tt = clip.views_tt !== undefined ? clip.views_tt : (row?.tt_views ?? null);
+          const shorts =
+            clip.views_shorts !== undefined ? clip.views_shorts : (row?.shorts_views ?? null);
+          const ig = clip.views_ig !== undefined ? clip.views_ig : (row?.ig_views ?? null);
+          if (clip.views_tt !== undefined) data.tt_views = clip.views_tt;
+          if (clip.views_shorts !== undefined) data.shorts_views = clip.views_shorts;
+          if (clip.views_ig !== undefined) data.ig_views = clip.views_ig;
+          // The clip total is always the sum of the known channel numbers.
+          data.views = (tt ?? 0) + (shorts ?? 0) + (ig ?? 0);
+        }
         const change = await upsert("clips", ["id"], data);
         report.clips[change] += 1;
       }

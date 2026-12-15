@@ -7,6 +7,8 @@ import { formatCompact, timeAgo } from "@/lib/format";
 import { winRate } from "@/lib/overview";
 import { channelRate, clipEngagement, formatRate, hasChannelData } from "@/lib/stats";
 import { Thumb } from "./Thumb";
+import { ClipPlayer } from "./ClipPlayer";
+import { CopyButton } from "./CopyButton";
 import { EmptyState, Label, PageHeader, Pill } from "./ui";
 import { IconStar } from "./icons";
 
@@ -68,9 +70,13 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const [clips, setClips] = useState<Clip[]>(initialClips);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
   const [sort, setSort] = useState<SortMode>("views");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("q") ?? "";
+  });
   const [mode, setMode] = useState<Mode>("grid");
   const [error, setError] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<Clip | null>(null);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -218,7 +224,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                 const engagement = clipEngagement(clip.stats);
                 return (
                   <article key={clip.id} className="panel overflow-hidden">
-                    <Thumb clip={clip} />
+                    <Thumb
+                      clip={clip}
+                      playable={Boolean(clip.video_url)}
+                      onPlay={() => setPlaying(clip)}
+                    />
                     <div className="p-4">
                       <p className="line-clamp-2 min-h-[2.6em] text-[14px] leading-snug text-[#f2f2f4]">
                         {clip.hook}
@@ -294,6 +304,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         </span>
                       </div>
 
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        <CopyButton text={clip.hook} label="Copy hook" />
+                        {clip.caption ? <CopyButton text={clip.caption} label="Copy caption" /> : null}
+                      </div>
+
                       <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
                         <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
                         <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
@@ -308,6 +323,8 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
           )}
         </>
       )}
+
+      {playing ? <ClipPlayer clip={playing} onClose={() => setPlaying(null)} /> : null}
     </div>
   );
 }

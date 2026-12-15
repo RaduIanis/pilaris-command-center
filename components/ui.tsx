@@ -72,11 +72,11 @@ export function PageHeader({
   action,
 }: {
   title: string;
-  meta?: string;
+  meta?: ReactNode;
   action?: ReactNode;
 }) {
   return (
-    <header className="mb-6 flex items-end justify-between gap-4 md:mb-8">
+    <header className="mb-6 flex flex-wrap items-end justify-between gap-4 md:mb-8">
       <div>
         <Label className="mb-2">{meta ?? "Pilaris"}</Label>
         <h1 className="text-[26px] font-medium tracking-[-0.03em] md:text-[32px]">{title}</h1>

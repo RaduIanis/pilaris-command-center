@@ -1,19 +1,21 @@
 "use client";
 
-import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import type { Clip, Platform } from "@/lib/types";
+import { Fragment, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import type { Clip, ClipReview, Platform } from "@/lib/types";
 import { PLATFORMS, PLATFORM_LABEL } from "@/lib/types";
-import { formatCompact, postedAgeLabel } from "@/lib/format";
-import { mergeLiveIntoClips } from "@/lib/liveMerge";
+import { clockTime, postedAgeLabel, shortDate, timeAgo } from "@/lib/format";
+import { mergeLiveIntoClips, recentOrder } from "@/lib/liveMerge";
 import { winRate } from "@/lib/overview";
-import { channelRate, clipEngagement, formatRate, hasChannelData } from "@/lib/stats";
+import { channelRate, clipEngagement, hasChannelData } from "@/lib/stats";
 import { useLiveFeed } from "@/lib/useLiveFeed";
-import { LiveIndicator } from "./LiveIndicator";
-import { Thumb } from "./Thumb";
 import { ClipPlayer } from "./ClipPlayer";
+import { ClipReviewDrawer, type ReviewDraft } from "./ClipReviewDrawer";
 import { CopyButton } from "./CopyButton";
+import { LiveIndicator } from "./LiveIndicator";
+import { OdometerNumber } from "./OdometerNumber";
+import { Stars } from "./Stars";
+import { Thumb } from "./Thumb";
 import { EmptyState, Label, PageHeader, Pill } from "./ui";
-import { IconStar } from "./icons";
 
 type SortMode = "views" | "engagement" | "date";
 type Mode = "grid" | "arena";
@@ -37,40 +39,28 @@ function hasKnownViews(clip: Clip): boolean {
   return PLATFORMS.some((channel) => clip.stats[channel].views !== null);
 }
 
-function channelSummary(clip: Clip): string {
+/** Per-channel views of one clip as exact rolling integers (arena pills). */
+function channelSummary(clip: Clip) {
   const parts = PLATFORMS.flatMap((channel) => {
     const value = clip.stats[channel].views;
-    return value === null ? [] : [`${CHANNEL_LABEL[channel]} ${formatCompact(value)}`];
+    return value === null
+      ? []
+      : [
+          <Fragment key={channel}>
+            {CHANNEL_LABEL[channel]} <OdometerNumber value={value} />
+          </Fragment>,
+        ];
   });
-  return parts.length > 0 ? parts.join(" · ") : "no views yet";
-}
-
-function Stars({
-  rating,
-  onRate,
-  size = 15,
-}: {
-  rating: number;
-  onRate?: (value: number) => void;
-  size?: number;
-}) {
-  return (
-    <div className="flex items-center gap-[3px]">
-      {[1, 2, 3, 4, 5].map((value) => (
-        <button
-          key={value}
-          type="button"
-          onClick={() => onRate?.(value)}
-          aria-label={`Rate ${value} of 5`}
-          aria-pressed={rating >= value}
-          className={`transition-colors ${rating >= value ? "text-lime" : "text-[#3a3a44] hover:text-muted"} ${
-            onRate ? "cursor-pointer" : "cursor-default"
-          }`}
-        >
-          <IconStar filled={rating >= value} size={size} />
-        </button>
-      ))}
-    </div>
+  if (parts.length === 0) return "no views yet";
+  return parts.reduce(
+    (acc, part, index) => (
+      <>
+        {acc}
+        {index > 0 ? " · " : null}
+        {part}
+      </>
+    ),
+    <></>,
   );
 }
 
@@ -82,7 +72,9 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const { feed, status, lastFetchedAt } = useLiveFeed();
   const displayClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
-  const [sort, setSort] = useState<SortMode>("views");
+  // Recent (newest first) is the landing order: the newest clip is always
+  // the first card, on every platform.
+  const [sort, setSort] = useState<SortMode>("date");
   const [query, setQuery] = useState(() => {
     if (typeof window === "undefined") return "";
     return new URLSearchParams(window.location.search).get("q") ?? "";
@@ -90,6 +82,28 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const [mode, setMode] = useState<Mode>("grid");
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState<Clip | null>(null);
+  const [reviewing, setReviewing] = useState<Clip | null>(null);
+  const [reviews, setReviews] = useState<Record<string, ClipReview>>({});
+
+  // Saved per-clip reviews (keyed by saved clip id or stable live id), so
+  // stars and the drawer reopen with the owner's scores already filled in.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/clips/reviews?limit=200", { cache: "no-store" });
+        if (!response.ok) return;
+        const data = (await response.json()) as { reviews?: ClipReview[] };
+        if (cancelled || !Array.isArray(data.reviews)) return;
+        setReviews(Object.fromEntries(data.reviews.map((review) => [review.clip_key, review])));
+      } catch {
+        /* stars still work; the drawer just starts blank */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -98,38 +112,96 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       if (!needle) return true;
       return clip.hook.toLowerCase().includes(needle) || (clip.format ?? "").toLowerCase().includes(needle);
     });
-    const postedMs = (clip: Clip) => {
-      const ms = new Date(clip.posted_at).getTime();
-      return Number.isNaN(ms) ? 0 : ms;
-    };
+    if (sort === "date") return recentOrder(filtered);
     return filtered.sort((a, b) => {
       if (sort === "views") return b.views - a.views;
-      if (sort === "engagement") {
-        const left = clipEngagement(a.stats) ?? -1;
-        const right = clipEngagement(b.stats) ?? -1;
-        return right - left;
-      }
-      return postedMs(b) - postedMs(a);
+      const left = clipEngagement(a.stats) ?? -1;
+      const right = clipEngagement(b.stats) ?? -1;
+      return right - left;
     });
   }, [displayClips, platform, sort, query]);
 
-  async function rate(id: string, value: number) {
-    const previous = clips.find((clip) => clip.id === id)?.rating ?? 0;
-    if (previous === value) return;
-    setClips((current) => current.map((clip) => (clip.id === id ? { ...clip, rating: value } : clip)));
+  function reviewSnapshot(clip: Clip) {
+    return {
+      title: clip.hook,
+      platform: clip.platform,
+      platforms: PLATFORMS.filter((channel) => hasChannelData(clip.stats[channel])),
+      posted_at: clip.posted_at || null,
+    };
+  }
+
+  /** Quick overall star on the card: saves through the review endpoint so
+   * live-only clips keep their rating too, without wiping categories/note. */
+  async function rate(clip: Clip, value: number) {
+    const previousReview = reviews[clip.id] ?? null;
+    const previousRating = clips.find((entry) => entry.id === clip.id)?.rating ?? 0;
+    if ((previousReview?.overall_score ?? previousRating) === value) return;
+    const optimistic: ClipReview = {
+      clip_key: clip.id,
+      clip_id: clip.id,
+      title: clip.hook,
+      platform: clip.platform,
+      platforms: PLATFORMS.filter((channel) => hasChannelData(clip.stats[channel])),
+      posted_at: clip.posted_at || null,
+      hook_score: previousReview?.hook_score ?? null,
+      sound_score: previousReview?.sound_score ?? null,
+      visuals_score: previousReview?.visuals_score ?? null,
+      text_score: previousReview?.text_score ?? null,
+      pacing_score: previousReview?.pacing_score ?? null,
+      overall_score: value,
+      note: previousReview?.note ?? "",
+      created_at: previousReview?.created_at ?? new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    setReviews((current) => ({ ...current, [clip.id]: optimistic }));
+    setClips((current) => current.map((entry) => (entry.id === clip.id ? { ...entry, rating: value } : entry)));
     try {
-      const response = await fetch(`/api/clips/${encodeURIComponent(id)}/rating`, {
+      const response = await fetch(`/api/clips/${encodeURIComponent(clip.id)}/review`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ rating: value }),
+        body: JSON.stringify({ overall: value, ...reviewSnapshot(clip) }),
       });
       if (!response.ok) throw new Error("rating failed");
+      const data = (await response.json()) as { review: ClipReview };
+      setReviews((current) => ({ ...current, [clip.id]: data.review }));
     } catch {
+      setReviews((current) => {
+        const next = { ...current };
+        if (previousReview) next[clip.id] = previousReview;
+        else delete next[clip.id];
+        return next;
+      });
       setClips((current) =>
-        current.map((clip) => (clip.id === id ? { ...clip, rating: previous } : clip)),
+        current.map((entry) => (entry.id === clip.id ? { ...entry, rating: previousRating } : entry)),
       );
       setError("The rating did not save. Check the connection and try again.");
     }
+  }
+
+  /** Full drawer save: category stars + overall + note, one review per clip. */
+  async function saveReview(clip: Clip, draft: ReviewDraft): Promise<ClipReview> {
+    const response = await fetch(`/api/clips/${encodeURIComponent(clip.id)}/review`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        hook: draft.hook || null,
+        sound: draft.sound || null,
+        visuals: draft.visuals || null,
+        text: draft.text || null,
+        pacing: draft.pacing || null,
+        ...(draft.overall > 0 ? { overall: draft.overall } : {}),
+        note: draft.note,
+        ...reviewSnapshot(clip),
+      }),
+    });
+    if (!response.ok) throw new Error("review failed");
+    const data = (await response.json()) as { review: ClipReview };
+    setReviews((current) => ({ ...current, [clip.id]: data.review }));
+    if (data.review.overall_score !== null) {
+      const overall = data.review.overall_score;
+      setClips((current) => current.map((entry) => (entry.id === clip.id ? { ...entry, rating: overall } : entry)));
+    }
+    return data.review;
   }
 
   const filters: Array<{ key: "all" | Platform; label: string }> = [
@@ -147,7 +219,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
     <div>
       <PageHeader
         title="Clips"
-        meta={`${displayClips.length} clips · all channels`}
+        meta={
+          <>
+            <OdometerNumber value={displayClips.length} /> clips · all channels
+          </>
+        }
         action={
           <span className="flex items-center gap-3">
             <LiveIndicator status={status} lastFetchedAt={lastFetchedAt} />
@@ -258,7 +334,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         <div className="flex items-baseline gap-2">
                           <span className="tnum text-[20px] leading-none text-lime">
                             {hasKnownViews(clip) ? (
-                              formatCompact(clip.views)
+                              <OdometerNumber value={clip.views} />
                             ) : (
                               <span className="text-[13px] text-muted">no data</span>
                             )}
@@ -269,7 +345,11 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         </div>
                         <div className="text-right">
                           <div className={`tnum text-[13px] ${engagement === null ? "text-[11px] text-muted" : "text-soft"}`}>
-                            {engagement === null ? "no data yet" : formatRate(engagement)}
+                            {engagement === null ? (
+                              "no data yet"
+                            ) : (
+                              <OdometerNumber value={engagement * 100} decimals={1} suffix="%" />
+                            )}
                           </div>
                           <div className="mt-1 text-[8px] uppercase tracking-[0.14em] text-muted">engagement</div>
                         </div>
@@ -306,12 +386,12 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                                     key={col.key}
                                     className={`tnum text-[11px] ${value === null ? "text-[#4a4a55]" : "text-soft"}`}
                                   >
-                                    {value === null ? "—" : formatCompact(value)}
+                                    {value === null ? "—" : <OdometerNumber value={value} />}
                                   </span>
                                 );
                               })}
                               <span className={`tnum text-[11px] ${rate === null ? "text-[#4a4a55]" : "text-soft"}`}>
-                                {formatRate(rate)}
+                                {rate === null ? "—" : <OdometerNumber value={rate * 100} decimals={1} suffix="%" />}
                               </span>
                             </div>
                           );
@@ -322,9 +402,13 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         <span>{postedAgeLabel(clip.posted_at)}</span>
                         {clip.format ? <span>{clip.format}</span> : null}
                         <span className="tnum">
-                          {clip.wins + clip.losses === 0
-                            ? "no arena votes yet"
-                            : `${clip.wins}W · ${clip.losses}L`}
+                          {clip.wins + clip.losses === 0 ? (
+                            "no arena votes yet"
+                          ) : (
+                            <>
+                              <OdometerNumber value={clip.wins} />W · <OdometerNumber value={clip.losses} />L
+                            </>
+                          )}
                         </span>
                       </div>
 
@@ -333,19 +417,45 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                         {clip.caption ? <CopyButton text={clip.caption} label="Copy caption" /> : null}
                       </div>
 
+                      {reviews[clip.id]?.note ? (
+                        <p className="mt-3 line-clamp-2 rounded-lg border border-line bg-ink px-3 py-2 text-[11px] leading-snug text-muted">
+                          “{reviews[clip.id]?.note}”
+                        </p>
+                      ) : null}
+
                       <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
-                        {clip.id.startsWith("live-") ? (
-                          // Live-only clip (not ingested yet): there is no saved row to rate.
-                          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">Live · not saved yet</span>
-                        ) : (
-                          <>
-                            <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
-                            <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
-                              {clip.rating > 0 ? `Rated ${clip.rating}` : "Rate"}
-                            </span>
-                          </>
-                        )}
+                        <div className="flex items-center gap-2">
+                          <Stars
+                            label="Overall"
+                            rating={reviews[clip.id]?.overall_score ?? clip.rating}
+                            onRate={(value) => void rate(clip, value)}
+                          />
+                          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
+                            {(reviews[clip.id]?.overall_score ?? clip.rating) > 0
+                              ? `Rated ${reviews[clip.id]?.overall_score ?? clip.rating}`
+                              : "Rate"}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setReviewing(clip)}
+                          className={`rounded-full border px-3 py-[6px] text-[11px] transition-colors ${
+                            reviews[clip.id]
+                              ? "border-lime/50 text-lime"
+                              : "border-line text-muted hover:text-soft"
+                          }`}
+                          aria-label={`Review clip: ${clip.hook}`}
+                        >
+                          {reviews[clip.id] ? "Edit review" : "Review"}
+                        </button>
                       </div>
+                      {reviews[clip.id] ? (
+                        <p className="tnum mt-2 text-[10px] text-muted">
+                          Reviewed {timeAgo(reviews[clip.id]?.updated_at ?? "")} ·{" "}
+                          {shortDate(reviews[clip.id]?.updated_at ?? "")} {clockTime(reviews[clip.id]?.updated_at ?? "")}
+                          {clip.id.startsWith("live-") ? " · live clip" : ""}
+                        </p>
+                      ) : null}
                     </div>
                   </article>
                 );
@@ -356,6 +466,14 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       )}
 
       {playing ? <ClipPlayer clip={playing} onClose={() => setPlaying(null)} /> : null}
+      {reviewing ? (
+        <ClipReviewDrawer
+          clip={reviewing}
+          review={reviews[reviewing.id] ?? null}
+          onClose={() => setReviewing(null)}
+          onSave={(draft) => saveReview(reviewing, draft)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -465,7 +583,7 @@ function Arena({
                   <div>
                     <div className="tnum text-[26px] leading-none text-lime">
                       {hasKnownViews(clip) ? (
-                        formatCompact(clip.views)
+                        <OdometerNumber value={clip.views} />
                       ) : (
                         <span className="text-[16px] text-muted">no data</span>
                       )}
@@ -477,9 +595,11 @@ function Arena({
                       <div className="text-[11px] text-muted">No votes yet</div>
                     ) : (
                       <>
-                        <div className="tnum text-[13px] text-soft">{winRate(clip)}%</div>
+                        <div className="tnum text-[13px] text-soft">
+                          <OdometerNumber value={winRate(clip)} suffix="%" />
+                        </div>
                         <div className="label mt-1 text-[9px]">
-                          {clip.wins}W · {clip.losses}L
+                          <OdometerNumber value={clip.wins} />W · <OdometerNumber value={clip.losses} />L
                         </div>
                       </>
                     )}

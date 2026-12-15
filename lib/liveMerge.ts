@@ -1,6 +1,6 @@
 import { bucharestDay } from "./periods";
 import { parseBucharestWall, parseDurationLabel, parseTikTokDate } from "./liveDates";
-import { liveInstagramAccount, livePlatformSums, type LiveFeed } from "./live";
+import { isPlausibleYoutubeId, liveInstagramAccount, livePlatformSums, type LiveFeed } from "./live";
 import type { ChannelTotals } from "./overview";
 import { emptyStats, type Clip, type Platform } from "./types";
 
@@ -127,10 +127,19 @@ type LiveEntry = {
 const DB_FUZZY_MIN = 0.65;
 /** Minimum containment to group an unmatched Instagram/TikTok pair as one creative. */
 const GROUP_MIN = 0.85;
-/** Minimum containment for an undated YouTube item to adopt a dated item's creative. */
-const ANCHOR_MIN = 0.85;
+/**
+ * Minimum containment for an undated YouTube item to adopt a dated item's
+ * creative. YouTube titles are short paraphrases of the TikTok/Instagram
+ * text ("aternos slept at midnight. pilaris does not." vs "...pilaris never
+ * sleeps. free 4 GB..."), so the overlap coefficient tops out around 0.7 for
+ * a true twin; 0.6 with the margin and token-overlap guards below keeps
+ * true twins merging without guessing ambiguous ones into a day.
+ */
+const ANCHOR_MIN = 0.6;
+/** Minimum shared tokens for a YouTube item to anchor to a dated twin. */
+const ANCHOR_MIN_OVERLAP = 4;
 /** How far ahead of the second-best anchor the best anchor must be. */
-const ANCHOR_MARGIN = 0.1;
+const ANCHOR_MARGIN = 0.15;
 /** Same-creative posts land within hours of each other; wider gaps are different creatives. */
 const MATCH_TIME_GUARD_MS = 12 * 3_600_000;
 
@@ -165,8 +174,8 @@ function instagramUrl(code: string): string {
   return `https://www.instagram.com/reel/${code}/`;
 }
 
-function youtubeUrl(id: string): string {
-  return `https://www.youtube.com/shorts/${id}`;
+function youtubeUrl(id: string): string | null {
+  return isPlausibleYoutubeId(id) ? `https://www.youtube.com/shorts/${id}` : null;
 }
 
 function canonicalUrl(entry: LiveEntry): string | null {
@@ -299,12 +308,19 @@ function syntheticClip(entries: LiveEntry[]): Clip {
     if (entry.comments !== null) metric.comments = entry.comments;
   }
 
-  const hashSource = [...(tiktok?.tokens ?? [])].sort().join(" ");
+  const hashSource = [...(tiktok?.tokens ?? youtube?.tokens ?? instagram?.tokens ?? [])].sort().join(" ");
+  const firstEntry = tiktok ?? youtube ?? instagram ?? entries[0];
   const id = instagram?.externalId
     ? `live-ig-${instagram.externalId}`
     : youtube?.externalId
       ? `live-yt-${youtube.externalId}`
-      : `live-tt-${stableHash(`${hashSource}|${tiktok?.day ?? postedAt}|${tiktok?.duration ?? ""}`)}`;
+      : firstEntry?.platform === "youtube"
+        ? // YouTube item whose title arrived in the id field (no usable video
+          // id): hash its words so two such items never collide into one card.
+          `live-yt-${stableHash(`${hashSource}|${youtube?.day ?? postedAt}|${youtube?.views ?? ""}`)}`
+        : firstEntry?.platform === "instagram"
+          ? `live-ig-${stableHash(`${hashSource}|${instagram?.day ?? postedAt}|${instagram?.views ?? ""}`)}`
+          : `live-tt-${stableHash(`${hashSource}|${tiktok?.day ?? postedAt}|${tiktok?.duration ?? ""}`)}`;
   const url =
     (youtube?.externalId ? youtubeUrl(youtube.externalId) : null) ??
     (instagram?.externalId ? instagramUrl(instagram.externalId) : null);
@@ -473,15 +489,26 @@ export function mergeLiveIntoClips(
     const scored = anchors.map((target) => {
       const idxs = target.kind === "clip" ? target.entryIdxs : target.group;
       let best = 0;
+      let bestOverlap = 0;
       for (const targetIdx of idxs) {
-        best = Math.max(best, containment(entry.tokens, entries[targetIdx]?.tokens ?? new Set()).score);
+        const hit = containment(entry.tokens, entries[targetIdx]?.tokens ?? new Set());
+        if (hit.score > best) {
+          best = hit.score;
+          bestOverlap = hit.overlap;
+        }
       }
-      return { target, score: best };
+      return { target, score: best, overlap: bestOverlap };
     });
     scored.sort((a, b) => b.score - a.score);
     const best = scored[0];
     const second = scored[1]?.score ?? 0;
-    if (!best || best.score < ANCHOR_MIN || best.score - second < ANCHOR_MARGIN) return;
+    if (
+      !best ||
+      best.score < ANCHOR_MIN ||
+      best.overlap < ANCHOR_MIN_OVERLAP ||
+      best.score - second < ANCHOR_MARGIN
+    )
+      return;
     if (best.target.kind === "clip") {
       const slot = `${best.target.clip}:youtube`;
       if (clipPlatformUsed.has(slot)) return;
@@ -523,6 +550,27 @@ export function mergeLiveIntoClips(
   );
 
   return [...mergedSaved, ...synthetics];
+}
+
+/**
+ * Recent order: newest post first. Clips with a parseable post time sort by
+ * it descending; undated clips (a YouTube item matching nothing) keep their
+ * relative order at the end instead of pretending to be from 1970. Ties go
+ * to the clip id so the order is stable between polls.
+ */
+export function recentOrder(clips: Clip[]): Clip[] {
+  const postedMs = (clip: Clip): number | null => {
+    const ms = new Date(clip.posted_at).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  };
+  return [...clips].sort((a, b) => {
+    const left = postedMs(a);
+    const right = postedMs(b);
+    if (left !== null && right !== null && left !== right) return right - left;
+    if (left !== null && right === null) return -1;
+    if (left === null && right !== null) return 1;
+    return a.id.localeCompare(b.id);
+  });
 }
 
 /** Which platforms contributed live numbers to a merged channel set (for freshness labels). */

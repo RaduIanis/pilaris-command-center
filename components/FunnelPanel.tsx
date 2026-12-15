@@ -1,7 +1,7 @@
 import { conversionRate, conversionSeries, latestFunnel } from "@/lib/funnel";
-import { formatNumber, shortDate } from "@/lib/format";
+import { shortDate } from "@/lib/format";
 import type { FunnelSnapshot } from "@/lib/types";
-import { CountUp } from "./CountUp";
+import { OdometerNumber } from "./OdometerNumber";
 import { Sparkline } from "./Sparkline";
 import { Label } from "./ui";
 
@@ -31,14 +31,14 @@ export function FunnelPanel({ snapshots }: { snapshots: FunnelSnapshot[] }) {
         <div className="mt-4 flex flex-wrap items-end justify-between gap-6">
           <div>
             <div className="tnum text-[44px] leading-none tracking-[-0.04em] text-lime md:text-[54px]">
-              <CountUp value={rate * 100} format="percent" />
+              <OdometerNumber value={rate * 100} decimals={1} suffix="%" />
             </div>
             <p className="mt-3 text-[13px] text-soft">
-              {formatNumber(latest.users_with_server)} of {formatNumber(latest.users_total)} accounts
+              <OdometerNumber value={latest.users_with_server} /> of <OdometerNumber value={latest.users_total} /> accounts
               started a server
             </p>
             <p className="mt-1 text-[11px] text-muted">
-              {formatNumber(latest.servers_total)} servers total · snapshot {latest.date}
+              <OdometerNumber value={latest.servers_total} /> servers total · snapshot {latest.date}
             </p>
           </div>
 

@@ -119,7 +119,7 @@ function parseInstagram(value: unknown): LiveInstagram | null {
   for (const entry of itemsOf(value.items)) {
     if (!isRecord(entry)) continue;
     items.push({
-      code: strOrNull(entry.code),
+      code: isPlausibleInstagramCode(strOrNull(entry.code)) ? strOrNull(entry.code) : null,
       taken_at: strOrNull(entry.taken_at),
       local: strOrNull(entry.local),
       views: numOrNull(entry.views),
@@ -138,14 +138,33 @@ function parseInstagram(value: unknown): LiveInstagram | null {
   };
 }
 
+/**
+ * A plausible YouTube video id is a short token with no spaces
+ * ("F7JQUyAXVxQ"). The feed sometimes puts the Short's title text in the
+ * `id` field instead (e.g. "aternos slept at midnight. pilaris does not.");
+ * such a value can never build a watch URL, so it is treated as the title.
+ */
+export function isPlausibleYoutubeId(value: string | null | undefined): boolean {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{5,30}$/.test(value);
+}
+
+/** A plausible Instagram shortcode is likewise a bare token with no spaces. */
+export function isPlausibleInstagramCode(value: string | null | undefined): boolean {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{3,40}$/.test(value);
+}
+
 function parseYoutube(value: unknown): LivePlatformSection<LiveYtItem> | null {
   if (!isRecord(value)) return null;
   const items: LiveYtItem[] = [];
   for (const entry of itemsOf(value.items)) {
     if (!isRecord(entry)) continue;
+    const rawId = strOrNull(entry.id);
+    const rawTitle = strOrNull(entry.title);
+    const hasUsableId = isPlausibleYoutubeId(rawId);
     items.push({
-      id: strOrNull(entry.id),
-      title: strOrNull(entry.title),
+      // Title-in-id shape: no usable id, so the sentence in `id` is the title.
+      id: hasUsableId ? rawId : null,
+      title: rawTitle ?? (hasUsableId ? null : rawId),
       views: numOrNull(entry.views),
       likes: numOrNull(entry.likes),
     });

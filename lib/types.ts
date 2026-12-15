@@ -243,6 +243,57 @@ export type FunnelInput = {
   servers_total: number;
 };
 
+/** Star-review categories for one clip, in form order. */
+export const REVIEW_CATEGORIES = ["hook", "sound", "visuals", "text", "pacing"] as const;
+
+export type ReviewCategory = (typeof REVIEW_CATEGORIES)[number];
+
+/**
+ * One owner's detailed review of one clip (keyed by `clip_key`: the saved
+ * clip id, or the stable live-feed id such as `live-ig-<code>` for clips
+ * that exist only in the live feed). Every score is null until rated.
+ */
+export type ClipReview = {
+  clip_key: string;
+  clip_id: string;
+  title: string;
+  /** Primary platform of the clip when the client reported one. */
+  platform: Platform | null;
+  /** Every channel that had data for the clip at save time. */
+  platforms: Platform[];
+  posted_at: string | null;
+  hook_score: number | null;
+  sound_score: number | null;
+  visuals_score: number | null;
+  text_score: number | null;
+  pacing_score: number | null;
+  /** Separate overall star score, or the rounded category average when not set directly. */
+  overall_score: number | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+};
+
+/**
+ * A validated review write. `undefined` leaves the stored field untouched,
+ * `null` clears a score, a number sets it. Produced by lib/reviews.ts.
+ */
+export type ClipReviewInput = {
+  clip_key: string;
+  clip_id?: string;
+  title?: string;
+  platform?: Platform | null;
+  platforms?: Platform[];
+  posted_at?: string | null;
+  hook_score?: number | null;
+  sound_score?: number | null;
+  visuals_score?: number | null;
+  text_score?: number | null;
+  pacing_score?: number | null;
+  overall_score?: number | null;
+  note?: string;
+};
+
 export type IngestBody = {
   clips?: ClipInput[];
   accounts?: AccountInput[];

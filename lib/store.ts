@@ -3,6 +3,8 @@ import type {
   BrandStats,
   ChatMessage,
   Clip,
+  ClipReview,
+  ClipReviewInput,
   CronJob,
   FunnelSnapshot,
   IngestBody,
@@ -66,6 +68,12 @@ export interface Store {
   listPendingTasks(): Promise<Task[]>;
   /** Marks a task done. Idempotent: the first result is kept. */
   completeTask(id: number, result: string | null): Promise<TaskResult>;
+  /** The owner's review for one clip key, or null when never reviewed. */
+  getReview(clipKey: string): Promise<ClipReview | null>;
+  /** Latest reviews first (newest updated_at first). */
+  listReviews(limit: number): Promise<ClipReview[]>;
+  /** Creates or edits the one review for a clip. Absent fields are kept. */
+  upsertReview(input: ClipReviewInput): Promise<ClipReview>;
   ingest(body: IngestBody): Promise<IngestReport>;
 }
 

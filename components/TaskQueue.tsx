@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Task } from "@/lib/types";
 import { clockTime, shortDate, timeAgo } from "@/lib/format";
 import { IconSend } from "./icons";
+import { OdometerNumber } from "./OdometerNumber";
 
 /** Small queue where the owner leaves a short task for Buffy and sees its status. */
 export function TaskQueue({ initialTasks }: { initialTasks: Task[] }) {
@@ -59,8 +60,16 @@ export function TaskQueue({ initialTasks }: { initialTasks: Task[] }) {
     <section>
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="label">Queue a task for Buffy</div>
-        <span className="text-[11px] text-muted">
-          {pending > 0 ? `${pending} pending` : tasks.length > 0 ? "all done" : "no tasks yet"}
+        <span className="tnum text-[11px] text-muted">
+          {pending > 0 ? (
+            <>
+              <OdometerNumber value={pending} /> pending
+            </>
+          ) : tasks.length > 0 ? (
+            "all done"
+          ) : (
+            "no tasks yet"
+          )}
         </span>
       </div>
 

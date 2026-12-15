@@ -11,12 +11,14 @@ import {
 } from "./seed";
 import { bucharestToday } from "./format";
 import type { AccountStatsMap, IngestReport, ReplyResult, Store, TaskResult } from "./store";
+import { mergeReview } from "./reviews";
 import type {
   AccountStats,
   BrandStats,
   ChatMessage,
   ChatStatus,
   Clip,
+  ClipReview,
   ClipStatInput,
   CronJob,
   FunnelSnapshot,
@@ -125,6 +127,50 @@ type DbFunnel = {
   servers_total: number;
   updated_at: Date;
 };
+
+type DbReview = {
+  clip_key: string;
+  clip_id: string;
+  title: string;
+  platform: string | null;
+  platforms: string;
+  posted_at: Date | null;
+  hook_score: number | null;
+  sound_score: number | null;
+  visuals_score: number | null;
+  text_score: number | null;
+  pacing_score: number | null;
+  overall_score: number | null;
+  note: string;
+  created_at: Date;
+  updated_at: Date;
+};
+
+const REVIEW_SELECT = `select clip_key, clip_id, title, platform, platforms, posted_at,
+  hook_score, sound_score, visuals_score, text_score, pacing_score, overall_score,
+  note, created_at, updated_at from clip_reviews`;
+
+function toReview(row: DbReview): ClipReview {
+  return {
+    clip_key: row.clip_key,
+    clip_id: row.clip_id,
+    title: row.title,
+    platform: row.platform ? asPlatform(row.platform) : null,
+    platforms: row.platforms
+      ? row.platforms.split(",").flatMap((value) => (isPlatform(value) ? [value] : []))
+      : [],
+    posted_at: row.posted_at ? row.posted_at.toISOString() : null,
+    hook_score: row.hook_score,
+    sound_score: row.sound_score,
+    visuals_score: row.visuals_score,
+    text_score: row.text_score,
+    pacing_score: row.pacing_score,
+    overall_score: row.overall_score,
+    note: row.note,
+    created_at: row.created_at.toISOString(),
+    updated_at: row.updated_at.toISOString(),
+  };
+}
 
 const CHAT_SELECT =
   "select id, role, body, created_at, status, answered_at, reply_to from chat_messages";
@@ -639,6 +685,69 @@ export function createPgStore(): Store {
         return { ok: true, task: toTask(finalRow), already: true };
       }
       return { ok: true, task: toTask(next), already: false };
+    },
+
+    async getReview(clipKey) {
+      const result = await pool().query<DbReview>(`${REVIEW_SELECT} where clip_key = $1`, [clipKey]);
+      const row = result.rows[0];
+      return row ? toReview(row) : null;
+    },
+
+    async listReviews(limit) {
+      const result = await pool().query<DbReview>(
+        `${REVIEW_SELECT} order by updated_at desc limit $1`,
+        [Math.min(500, Math.max(1, Math.floor(limit) || 200))],
+      );
+      return result.rows.map(toReview);
+    },
+
+    async upsertReview(input) {
+      const existing = await store.getReview(input.clip_key);
+      const now = new Date();
+      const merged = mergeReview(existing, input, now.toISOString());
+      const result = await pool().query<DbReview>(
+        `insert into clip_reviews (
+           clip_key, clip_id, title, platform, platforms, posted_at,
+           hook_score, sound_score, visuals_score, text_score, pacing_score,
+           overall_score, note, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         on conflict (clip_key) do update set
+           clip_id = excluded.clip_id,
+           title = excluded.title,
+           platform = excluded.platform,
+           platforms = excluded.platforms,
+           posted_at = excluded.posted_at,
+           hook_score = excluded.hook_score,
+           sound_score = excluded.sound_score,
+           visuals_score = excluded.visuals_score,
+           text_score = excluded.text_score,
+           pacing_score = excluded.pacing_score,
+           overall_score = excluded.overall_score,
+           note = excluded.note,
+           updated_at = now()
+         returning clip_key, clip_id, title, platform, platforms, posted_at,
+           hook_score, sound_score, visuals_score, text_score, pacing_score,
+           overall_score, note, created_at, updated_at`,
+        [
+          merged.clip_key,
+          merged.clip_id,
+          merged.title,
+          merged.platform,
+          merged.platforms.join(","),
+          merged.posted_at ? new Date(merged.posted_at) : null,
+          merged.hook_score,
+          merged.sound_score,
+          merged.visuals_score,
+          merged.text_score,
+          merged.pacing_score,
+          merged.overall_score,
+          merged.note,
+          new Date(merged.created_at),
+          now,
+        ],
+      );
+      const row = result.rows[0];
+      return row ? toReview(row) : merged;
     },
 
     async ingest(body: IngestBody): Promise<IngestReport> {

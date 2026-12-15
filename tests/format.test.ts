@@ -3,6 +3,7 @@ import {
   countDirection,
   easeOutCubic,
   exactNumberChars,
+  formatExact,
   formatNumber,
   odometerDigitColumns,
   postedAgeLabel,
@@ -90,6 +91,89 @@ describe("odometerDigitColumns", () => {
     expect(odometerDigitColumns(999).map((c) => c.positionFromRight)).toEqual([2, 1, 0]);
     expect(odometerDigitColumns(1000).map((c) => c.positionFromRight)).toEqual([3, null, 2, 1, 0]);
     expect(odometerDigitColumns(0)).toEqual([{ char: "0", digit: 0, positionFromRight: 0 }]);
+  });
+});
+
+describe("odometer columns for every dashboard counter kind", () => {
+  // Every numeric counter on the dashboard rolls through OdometerNumber:
+  // total/per-platform views, likes, comments, shares, saves, followers,
+  // account totals, daily totals, period totals, clip counts, job counts,
+  // users/servers and arena W/L are exact integers (decimals 0); averages
+  // and percentages keep one decimal (decimals 1).
+  const integerCounters = [
+    ["total views", 17142],
+    ["per-platform views", 8363],
+    ["daily total views", 2607],
+    ["likes", 106],
+    ["comments", 4],
+    ["shares", 0],
+    ["saves", 12],
+    ["followers", 7],
+    ["account views", 7832],
+    ["period total views", 6092],
+    ["clips posted", 14],
+    ["jobs scheduled", 10],
+    ["jobs running", 2],
+    ["pilaris users", 60],
+    ["servers", 17],
+    ["arena wins", 3],
+    ["arena losses", 1],
+    ["clip total views", 549],
+    ["today clips on overview", 3],
+  ] as const;
+
+  it.each(integerCounters)("%s (%i) is an exact grouped integer with right-anchored columns", (_label, value) => {
+    const text = formatExact(value);
+    expect(text).toBe(formatNumber(value));
+    expect(text).not.toMatch(/[kKmM]/);
+
+    const columns = odometerDigitColumns(value);
+    expect(columns.map((c) => c.char).join("")).toBe(text);
+    const digits = columns.filter((c) => c.digit !== null);
+    expect(digits.map((c) => c.digit).join("")).toBe(String(value));
+    expect(digits.map((c) => c.positionFromRight)).toEqual(
+      digits.map((_, index) => digits.length - 1 - index),
+    );
+    expect(exactNumberChars(value).join("")).toBe(text);
+  });
+
+  const decimalCounters = [
+    ["avg views per clip", 869.5, "869.5"],
+    ["avg views per clip (whole)", 2607, "2,607.0"],
+    ["conversion percent", 23.4, "23.4"],
+    ["engagement percent", 1.3, "1.3"],
+    ["win-rate style percent", 66.7, "66.7"],
+  ] as const;
+
+  it.each(decimalCounters)("%s (%i) keeps one rolling decimal digit", (_label, value, expected) => {
+    const text = formatExact(value, 1);
+    expect(text).toBe(expected);
+
+    const columns = odometerDigitColumns(value, 1);
+    expect(columns.map((c) => c.char).join("")).toBe(expected);
+    // The decimal point is a static separator; the tenths digit is position 0.
+    const point = columns.findIndex((c) => c.char === ".");
+    expect(point).toBeGreaterThan(0);
+    expect(columns[point]?.digit).toBeNull();
+    expect(columns[point]?.positionFromRight).toBeNull();
+    expect(columns.at(-1)?.positionFromRight).toBe(0);
+    expect(exactNumberChars(value, 1).join("")).toBe(expected);
+  });
+
+  it("rolls a new leading digit from position 0-stable columns when a count grows a digit", () => {
+    const before = odometerDigitColumns(999).map((c) => c.positionFromRight);
+    const after = odometerDigitColumns(1000).map((c) => c.positionFromRight);
+    expect(before).toEqual([2, 1, 0]);
+    expect(after).toEqual([3, null, 2, 1, 0]);
+    // Same right-anchored positions for the units/tens/hundreds columns.
+    expect(after.filter((p) => p !== null && p < 3)).toEqual(before.map((p) => p));
+  });
+
+  it("clamps negative and non-finite counters to a single 0 column", () => {
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(odometerDigitColumns(bad)).toEqual([{ char: "0", digit: 0, positionFromRight: 0 }]);
+      expect(formatExact(bad)).toBe("0");
+    }
   });
 });
 

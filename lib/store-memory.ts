@@ -9,12 +9,14 @@ import {
 } from "./seed";
 import type { AccountStatsMap, ReplyResult, Store, TaskResult } from "./store";
 import { bucharestToday } from "./format";
+import { mergeReview } from "./reviews";
 import type {
   AccountStats,
   BrandStats,
   ChatMessage,
   Clip,
   ClipInput,
+  ClipReview,
   ClipStatInput,
   CronJob,
   FunnelSnapshot,
@@ -131,6 +133,7 @@ export function createMemoryStore(): Store {
     instagram: null,
   };
   let funnelSnapshots: FunnelSnapshot[] = [];
+  let reviews: ClipReview[] = [];
 
   function withRecord(clip: Row): Clip {
     return {
@@ -165,6 +168,7 @@ export function createMemoryStore(): Store {
       votes = seedVotes();
       accounts = { tiktok: null, youtube: null, instagram: null };
       funnelSnapshots = [];
+      reviews = [];
     },
 
     async listClips() {
@@ -328,6 +332,25 @@ export function createMemoryStore(): Store {
       target.result = result;
       target.done_at = new Date().toISOString();
       return { ok: true, task: { ...target }, already: false };
+    },
+
+    async getReview(clipKey) {
+      const found = reviews.find((review) => review.clip_key === clipKey);
+      return found ? { ...found, platforms: [...found.platforms] } : null;
+    },
+
+    async listReviews(limit) {
+      return reviews
+        .map((review) => ({ ...review, platforms: [...review.platforms] }))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        .slice(0, Math.min(500, Math.max(1, limit)));
+    },
+
+    async upsertReview(input) {
+      const existing = reviews.find((review) => review.clip_key === input.clip_key) ?? null;
+      const merged = mergeReview(existing, input, new Date().toISOString());
+      reviews = [merged, ...reviews.filter((review) => review.clip_key !== input.clip_key)];
+      return { ...merged, platforms: [...merged.platforms] };
     },
 
     async ingest(body: IngestBody) {

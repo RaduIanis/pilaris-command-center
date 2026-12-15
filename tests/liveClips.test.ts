@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseLiveFeed, type LiveFeed } from "../lib/live";
-import { mergeLiveIntoClips } from "../lib/liveMerge";
+import { mergeLiveIntoClips, recentOrder } from "../lib/liveMerge";
 import { aggregatePeriod } from "../lib/periods";
 import { bucharestDay } from "../lib/periods";
 import type { Clip } from "../lib/types";
@@ -261,5 +261,144 @@ describe("mergeLiveIntoClips new-clip shapes", () => {
     const saved = [makeClip({ id: "a", posted_at: "2026-12-15T08:00:00Z", tiktok: { views: 3 } })];
     expect(mergeLiveIntoClips(saved, null, NOW)).toBe(saved);
     expect(mergeLiveIntoClips(saved, feedOf({}), NOW)).toBe(saved);
+  });
+});
+
+/**
+ * The three clips the owner posted on 2026-12-15 (10:15, 13:05, 16:45
+ * Bucharest) in their real feed shapes: TikTok title + display date only,
+ * Instagram code + taken_at, and a YouTube Short whose sentence arrived in
+ * the `id` field with no title at all.
+ */
+const TODAY_PAYLOAD = {
+  updated_at: "2026-12-15T15:51:03Z",
+  instagram: {
+    updated_at: "2026-12-15T15:50:59Z",
+    followers: 7,
+    media_count: 3,
+    total_views: 1592,
+    total_likes: 17,
+    items: [
+      { code: "Dg-SPZHsnli", taken_at: "2026-12-15T14:51:52+00:00", local: "2026-12-15 16:51", views: 493, likes: 6, comments: 0, caption: "aternos slept at midnight. pilaris never sleeps. free 4 GB, no queue -> pilaris.pro #minecraft #minecraftserver #aternos" },
+      { code: "Dg940n1MHeY", taken_at: "2026-12-15T11:09:46+00:00", local: "2026-12-15 13:09", views: 853, likes: 11, comments: 0, caption: "before school. server already on. no queue, no card. free minecraft hosting at pilaris.pro #minecraft #minecrafthosting" },
+      { code: "Dg9lUs-MG5l", taken_at: "2026-12-15T08:19:23+00:00", local: "2026-12-15 10:19", views: 246, likes: 3, comments: 0, caption: "after school. you open your server. it got deleted. free minecraft server that keeps your world 24/7, 4 GB, no queue ->" },
+    ],
+  },
+  youtube: {
+    updated_at: "2026-12-15T15:51:03Z",
+    items: [
+      { id: "aternos slept at midnight. pilaris does not.", views: 321, likes: 4 },
+      { id: "l8WTHR9jysM", views: 1083, title: "your free server got deleted after school. pilaris keeps your world.", likes: 1 },
+    ],
+  },
+  tiktok: {
+    updated_at: "2026-12-15T15:50:28Z",
+    items: [
+      { dur: "00:08", title: "aternos slept at midnight. pilaris never sleeps. free 4 GB -> pilaris.pro #minecraft #minecraftserver #aternos #freehosting #fyp", date: "Dec 15, 4:50\u202fPM", views: 56, likes: 1, comments: 0 },
+      { dur: "00:08", title: "before school. server already on. free minecraft server, 4 GB, no queue, no card -> pilaris.pro #minecraft #minecraftserver #aternos #freehosting #fyp", date: "Dec 15, 1:11\u202fPM", views: 231, likes: 2, comments: 0 },
+      { dur: "00:08", title: "after school. you open your server. it got deleted. free minecraft server that keeps your world 24/7, 4 GB, no queue -> pilaris.pro #minecraft #minecraftserver #aternos #freehosting #fyp", date: "Dec 15, 10:20\u202fAM", views: 225, likes: 1, comments: 0 },
+    ],
+  },
+};
+
+describe("owner-reported 2026-12-15 clips (all three platforms)", () => {
+  const feed = feedOf(TODAY_PAYLOAD);
+  const merged = mergeLiveIntoClips([], feed, NOW);
+
+  it("reads the sentence in the YouTube id field as the title, with no fake video id", () => {
+    const [sleptShort] = feed.youtube?.items ?? [];
+    expect(sleptShort?.id).toBeNull();
+    expect(sleptShort?.title).toBe("aternos slept at midnight. pilaris does not.");
+    const [afterSchoolShort] = (feed.youtube?.items ?? []).slice(1);
+    expect(afterSchoolShort?.id).toBe("l8WTHR9jysM");
+  });
+
+  it("shows every one of today's clips, newest first, with all platform views", () => {
+    const ordered = recentOrder(merged);
+    expect(ordered.map((clip) => clip.id)).toEqual([
+      "live-ig-Dg-SPZHsnli", // 16:45 clip
+      "live-ig-Dg940n1MHeY", // 13:05 clip
+      "live-ig-Dg9lUs-MG5l", // 10:15 clip
+    ]);
+
+    const newest = ordered[0] as Clip;
+    expect(newest.stats.tiktok.views).toBe(56);
+    expect(newest.stats.instagram.views).toBe(493);
+    expect(newest.stats.youtube.views).toBe(321); // the sentence-id Short joined its dated twins
+    expect(bucharestDay(newest.posted_at)).toBe("2026-12-15");
+    expect(newest.hook).toContain("aternos slept at midnight");
+
+    const at1015 = ordered[2] as Clip;
+    expect(at1015.stats.youtube.views).toBe(1083);
+    expect(at1015.stats.tiktok.views).toBe(225);
+    expect(at1015.stats.instagram.views).toBe(246);
+  });
+
+  it("accounts for every feed item exactly once: card count and per-platform sums match the feed", () => {
+    // 8 feed items (3 IG + 2 YT + 3 TT) grouped into their 3 creatives.
+    expect(merged).toHaveLength(3);
+    const sums = (platform: "tiktok" | "youtube" | "instagram") =>
+      merged.reduce((total, clip) => total + (clip.stats[platform].views ?? 0), 0);
+    expect(sums("instagram")).toBe(493 + 853 + 246);
+    expect(sums("tiktok")).toBe(56 + 231 + 225);
+    expect(sums("youtube")).toBe(321 + 1083);
+
+    const today = aggregatePeriod(merged, "day", NOW).at(-1);
+    expect(today?.key).toBe("2026-12-15");
+    expect(today?.clipsPosted).toBe(3);
+    expect(today?.totalViews).toBe(493 + 853 + 246 + 56 + 231 + 225 + 321 + 1083);
+  });
+
+  it("also merges the same Short when it arrives with a real id and paraphrased title", () => {
+    const payload = structuredClone(TODAY_PAYLOAD) as typeof TODAY_PAYLOAD;
+    payload.youtube.items = [
+      { id: "AbC123xyz_-", views: 321, title: "aternos slept at midnight. pilaris does not." },
+    ] as unknown as typeof payload.youtube.items;
+    const merged2 = mergeLiveIntoClips([], feedOf(payload), NOW);
+    const newest = recentOrder(merged2)[0] as Clip;
+    expect(newest.id).toBe("live-ig-Dg-SPZHsnli");
+    expect(newest.stats.youtube.views).toBe(321);
+    expect(newest.url).toBe("https://www.youtube.com/shorts/AbC123xyz_-");
+    expect(newest.stats.tiktok.views).toBe(56);
+    expect(newest.stats.instagram.views).toBe(493);
+  });
+
+  it("keeps two unmatched sentence-id Shorts as two distinct visible cards", () => {
+    const feed2 = feedOf({
+      updated_at: "2026-12-15T15:51:03Z",
+      youtube: {
+        items: [
+          { id: "completely different short about dragons", views: 10, likes: 1 },
+          { id: "another short about spaceships and queues", views: 20, likes: 2 },
+        ],
+      },
+    });
+    const merged2 = mergeLiveIntoClips([], feed2, NOW);
+    expect(merged2).toHaveLength(2);
+    expect(new Set(merged2.map((clip) => clip.id)).size).toBe(2);
+    expect(merged2.map((clip) => clip.hook).sort()).toEqual([
+      "another short about spaceships and queues",
+      "completely different short about dragons",
+    ]);
+    for (const clip of merged2) expect(clip.id.startsWith("live-yt-")).toBe(true);
+  });
+
+  it("does not let a saved Dec-14 clip swallow today's newest clip", () => {
+    const saved = [
+      makeClip({
+        id: "clip_2026-12-14_1625",
+        posted_at: "2026-12-14T14:25:00Z",
+        hook: "9 pm the boys are on / aternos went to sleep",
+        tiktok: { views: 581 },
+        youtube: { views: 432 },
+      }),
+    ];
+    const merged2 = mergeLiveIntoClips(saved, feed, NOW);
+    const ordered = recentOrder(merged2);
+    expect(ordered[0]?.id).toBe("live-ig-Dg-SPZHsnli");
+    expect(ordered[0]?.stats.youtube.views).toBe(321);
+    const dec14 = merged2.find((clip) => clip.id === "clip_2026-12-14_1625") as Clip;
+    expect(dec14.stats.tiktok.views).toBe(581); // untouched: no feed item claimed it
+    expect(dec14.stats.youtube.views).toBe(432);
   });
 });

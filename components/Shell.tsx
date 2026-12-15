@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ChatMessage } from "@/lib/types";
 import { CommandBar, type CommandClip } from "./CommandBar";
 import { IconChat, IconClips, IconOverview, IconSchedule } from "./icons";
+import { OdometerNumber } from "./OdometerNumber";
 
 const NAV = [
   { href: "/", label: "Overview", Icon: IconOverview },
@@ -113,7 +114,7 @@ export function Shell({ children, clips }: { children: ReactNode; clips: Command
                     className="tnum ml-auto min-w-[18px] rounded-full bg-lime px-[5px] py-[1px] text-center text-[10px] font-semibold leading-[16px] text-ink"
                     aria-label={`${unread} unread replies`}
                   >
-                    {unread > 9 ? "9+" : unread}
+                    {unread > 9 ? "9+" : <OdometerNumber value={unread} />}
                   </span>
                 ) : null}
                 {active ? (

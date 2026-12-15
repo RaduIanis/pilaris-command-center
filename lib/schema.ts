@@ -160,6 +160,32 @@ create table if not exists funnel_snapshots (
   updated_at timestamptz not null default now()
 );
 
+-- Owner's detailed star review of one clip (categories + overall + note).
+-- clip_key is the saved clip id, or the stable live-feed id (live-ig-<code>,
+-- live-yt-<id>, live-tt-<hash>) for clips that exist only in the live feed,
+-- so there is deliberately no foreign key to clips. One row per clip: the
+-- owner edits the same review. The overall also syncs to clips.rating for
+-- saved clips (see POST /api/clips/:id/review).
+create table if not exists clip_reviews (
+  clip_key text primary key,
+  clip_id text not null default '',
+  title text not null default '',
+  platform text,
+  platforms text not null default '',
+  posted_at timestamptz,
+  hook_score integer,
+  sound_score integer,
+  visuals_score integer,
+  text_score integer,
+  pacing_score integer,
+  overall_score integer,
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists clip_reviews_updated_idx on clip_reviews (updated_at desc);
+
 create index if not exists clips_posted_at_idx on clips (posted_at desc);
 create index if not exists messages_thread_idx on messages (thread_id, id);
 create index if not exists arena_votes_winner_idx on arena_votes (winner_id);

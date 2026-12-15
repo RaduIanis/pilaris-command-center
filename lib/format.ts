@@ -1,15 +1,19 @@
-const compact = new Intl.NumberFormat("en", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
-
-export function formatCompact(value: number): string {
-  if (!Number.isFinite(value)) return "0";
-  return compact.format(Math.round(value)).toLowerCase();
-}
-
 export function formatNumber(value: number): string {
   return new Intl.NumberFormat("en").format(Math.round(value));
+}
+
+/**
+ * Exact (never abbreviated) rendering of a count. With `decimals` 0 the
+ * value is rounded to the integer shown; with decimals > 0 it keeps exactly
+ * that many fraction digits (averages, percentages). Negative or non-finite
+ * input renders as 0.
+ */
+export function formatExact(value: number, decimals = 0): string {
+  const safe = Number.isFinite(value) && value > 0 ? value : 0;
+  return new Intl.NumberFormat("en", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(safe);
 }
 
 /**
@@ -18,9 +22,8 @@ export function formatNumber(value: number): string {
  * counter so every digit rolls on its own. Non-finite or negative input is
  * clamped to 0 rather than inventing a sign.
  */
-export function exactNumberChars(value: number): string[] {
-  const safe = Number.isFinite(value) && value > 0 ? value : 0;
-  return [...formatNumber(safe)];
+export function exactNumberChars(value: number, decimals = 0): string[] {
+  return [...formatExact(value, decimals)];
 }
 
 export type OdometerColumn = {
@@ -37,8 +40,8 @@ export type OdometerColumn = {
  * digit column knows both its digit and its position from the right, so the
  * first (most significant) digit is never confused with the units column.
  */
-export function odometerDigitColumns(value: number): OdometerColumn[] {
-  const chars = exactNumberChars(value);
+export function odometerDigitColumns(value: number, decimals = 0): OdometerColumn[] {
+  const chars = exactNumberChars(value, decimals);
   const digitCount = chars.filter((char) => char >= "0" && char <= "9").length;
   let digitIndex = -1;
   return chars.map((char) => {

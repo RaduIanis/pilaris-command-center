@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, type ReactNode } from "react";
-import { formatCompact, formatNumber, longDate, postedAgeLabel, timeAgo, clockTime } from "@/lib/format";
+import { Fragment, useMemo, type ReactNode } from "react";
+import { longDate, postedAgeLabel, timeAgo, clockTime } from "@/lib/format";
 import { liveUpdatedAt } from "@/lib/live";
 import { engagementTotals, mergeChannels, mergeLiveIntoClips, totalViewsOf } from "@/lib/liveMerge";
 import type { ChannelTotals } from "@/lib/overview";
@@ -10,7 +10,6 @@ import { aggregateAllPeriods } from "@/lib/periods";
 import type { Clip, FunnelSnapshot, JobRun, Platform, Summary, Task } from "@/lib/types";
 import { PLATFORMS } from "@/lib/types";
 import { useLiveFeed } from "@/lib/useLiveFeed";
-import { CountUp } from "./CountUp";
 import { OdometerNumber } from "./OdometerNumber";
 import { FunnelPanel } from "./FunnelPanel";
 import { LiveIndicator } from "./LiveIndicator";
@@ -32,23 +31,52 @@ const CHANNEL_NOTE: Record<Platform, string> = {
   instagram: "IG",
 };
 
-function channelSplit(clip: Clip): string {
-  return PLATFORMS.flatMap((platform) => {
+/** Per-channel views of one clip, exact integers rolling like odometers. */
+function channelSplit(clip: Clip): ReactNode {
+  const parts = PLATFORMS.flatMap((platform) => {
     const value = clip.stats[platform].views;
-    return value === null ? [] : [`${CHANNEL_NOTE[platform]} ${formatCompact(value)}`];
-  }).join(" · ");
+    return value === null
+      ? []
+      : [
+          <Fragment key={platform}>
+            {CHANNEL_NOTE[platform]} <OdometerNumber value={value} />
+          </Fragment>,
+        ];
+  });
+  return parts.length === 0 ? null : parts.reduce<ReactNode>((acc, part, index) => (
+    <>
+      {acc}
+      {index > 0 ? " · " : null}
+      {part}
+    </>
+  ), null);
 }
 
-function followersNote(channel: ChannelTotals): string {
-  const parts: string[] = [];
-  parts.push(
-    channel.followers === null
-      ? "followers no data yet"
-      : `${formatCompact(channel.followers)} followers`,
+/** Follower / account totals for a channel, exact integers rolling on update. */
+function followersNote(channel: ChannelTotals): ReactNode {
+  return (
+    <>
+      {channel.followers === null ? (
+        "followers no data yet"
+      ) : (
+        <>
+          <OdometerNumber value={channel.followers} /> followers
+        </>
+      )}
+      {channel.account_views !== null ? (
+        <>
+          {" · "}
+          <OdometerNumber value={channel.account_views} /> account views
+        </>
+      ) : null}
+      {channel.account_likes !== null ? (
+        <>
+          {" · "}
+          <OdometerNumber value={channel.account_likes} /> account likes
+        </>
+      ) : null}
+    </>
   );
-  if (channel.account_views !== null) parts.push(`${formatCompact(channel.account_views)} account views`);
-  if (channel.account_likes !== null) parts.push(`${formatCompact(channel.account_likes)} account likes`);
-  return parts.join(" · ");
 }
 
 function Skeleton({ className = "" }: { className?: string }) {
@@ -66,8 +94,9 @@ export type LiveOverviewProps = {
   funnel: FunnelSnapshot[];
 };
 
-function exactOrDash(value: number | null): string {
-  return value === null ? "—" : formatNumber(value);
+/** Exact rolling integer, or a dash while there is no data. */
+function exactOrDash(value: number | null): ReactNode {
+  return value === null ? "—" : <OdometerNumber value={value} />;
 }
 
 /**
@@ -134,7 +163,7 @@ export function LiveOverview({
               <Skeleton className="h-[52px] w-44 md:h-[64px]" />
             ) : (
               <span className="tnum text-[48px] leading-none tracking-[-0.045em] md:text-[60px]">
-                {hasViews ? <CountUp value={totalViews} /> : "no data"}
+                {hasViews ? <OdometerNumber value={totalViews} /> : "no data"}
               </span>
             )}
             <span className="text-[12px] text-muted">total views</span>
@@ -189,7 +218,7 @@ export function LiveOverview({
                           channel.views === null ? "text-[12px] text-muted" : "text-[#f2f2f4]"
                         }`}
                       >
-                        {channel.views === null ? "no data" : <CountUp value={channel.views} />}
+                        {channel.views === null ? "no data" : <OdometerNumber value={channel.views} />}
                       </div>
                     )}
                     <div className="mt-1 text-[10px] text-muted">views</div>
@@ -216,7 +245,7 @@ export function LiveOverview({
               </p>
               <div className="mt-3 flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <span className="tnum text-[22px] leading-none text-lime">
-                  {formatCompact(best.views)}
+                  <OdometerNumber value={best.views} />
                 </span>
                 <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
                 <span className="ml-auto text-[11px] text-muted">{channelSplit(best)}</span>
@@ -280,7 +309,7 @@ export function LiveOverview({
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="tnum text-[18px] leading-none text-lime">
-                      {formatCompact(clip.views)}
+                      <OdometerNumber value={clip.views} />
                     </div>
                     <div className="mt-1 text-[10px] uppercase tracking-[0.1em] text-muted">views</div>
                   </div>
@@ -292,15 +321,15 @@ export function LiveOverview({
       </section>
 
       <section className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <StatusCell label="Jobs scheduled" value={String(jobs.scheduled)} note="Bucharest time" accent />
+        <StatusCell label="Jobs scheduled" value={<OdometerNumber value={jobs.scheduled} />} note="Bucharest time" accent />
         <StatusCell
           label="Jobs running"
-          value={jobs.hasRunData ? String(jobs.running) : "—"}
+          value={jobs.hasRunData ? <OdometerNumber value={jobs.running} /> : "—"}
           note={jobs.hasRunData ? "in progress" : "no run data yet"}
         />
         <StatusCell
           label="Jobs failed"
-          value={jobs.hasRunData ? String(jobs.failed) : "—"}
+          value={jobs.hasRunData ? <OdometerNumber value={jobs.failed} /> : "—"}
           note={jobs.hasRunData ? "need a look" : "no run data yet"}
         />
         <StatusCell
@@ -309,7 +338,7 @@ export function LiveOverview({
             stats.users === null ? (
               <span className="text-[16px] text-muted">no data</span>
             ) : (
-              <CountUp value={stats.users} />
+              <OdometerNumber value={stats.users} />
             )
           }
           note={stats.users === null ? "no data yet" : "hosted players"}
@@ -320,7 +349,7 @@ export function LiveOverview({
             stats.servers === null ? (
               <span className="text-[16px] text-muted">no data</span>
             ) : (
-              String(stats.servers)
+              <OdometerNumber value={stats.servers} />
             )
           }
           note={stats.servers === null ? "no data yet" : "live worlds"}
@@ -371,7 +400,7 @@ function TotalCell({
             value === null ? "text-[18px] text-muted" : "text-[26px] text-[#f2f2f4]"
           }`}
         >
-          {value === null ? "no data" : <CountUp value={value} />}
+          {value === null ? "no data" : <OdometerNumber value={value} />}
         </div>
       )}
       <div className="mt-2 text-[11px] text-muted">

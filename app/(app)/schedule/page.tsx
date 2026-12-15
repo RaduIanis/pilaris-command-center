@@ -1,6 +1,7 @@
 import { getStore } from "@/lib/store";
 import { cronToWords, resolveNextRun } from "@/lib/cron";
 import { clockTime, shortDate, timeAgo, timeUntil } from "@/lib/format";
+import { OdometerNumber } from "@/components/OdometerNumber";
 import { EmptyState, Label, PageHeader, Pill, SectionLabel } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +29,12 @@ export default async function SchedulePage() {
     <div>
       <PageHeader
         title="Schedule"
-        meta={`${crons.length} jobs · ${running} running · every time is Bucharest`}
+        meta={
+          <>
+            <OdometerNumber value={crons.length} /> jobs · <OdometerNumber value={running} /> running · every time is
+            Bucharest
+          </>
+        }
       />
 
       {crons.length === 0 ? (
@@ -134,7 +140,13 @@ export default async function SchedulePage() {
       )}
 
       <section className="mt-8">
-        <SectionLabel right={<span className="text-[11px] text-muted">Last {runs.length}</span>}>
+        <SectionLabel
+          right={
+            <span className="text-[11px] text-muted">
+              Last <OdometerNumber value={runs.length} />
+            </span>
+          }
+        >
           Run history
         </SectionLabel>
 

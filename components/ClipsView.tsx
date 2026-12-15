@@ -242,14 +242,14 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                       </div>
 
                       <div className="mt-4 border-t border-line pt-3">
-                        <div className="grid grid-cols-[34px_repeat(6,minmax(0,1fr))] gap-x-1 pb-2 text-right">
+                        <div className="grid grid-cols-[42px_repeat(6,minmax(0,1fr))] gap-x-1 pb-2 text-right">
                           <span />
                           {METRIC_COLS.map((col) => (
-                            <span key={col.key} className="label text-[8px]">
+                            <span key={col.key} className="label whitespace-nowrap text-[7px]">
                               {col.label}
                             </span>
                           ))}
-                          <span className="label text-[8px]">ENG</span>
+                          <span className="label text-[7px]">ENG</span>
                         </div>
                         {PLATFORMS.map((channel) => {
                           const metric = clip.stats[channel];
@@ -257,9 +257,9 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                           return (
                             <div
                               key={channel}
-                              className="grid grid-cols-[34px_repeat(6,minmax(0,1fr))] items-center gap-x-1 border-t border-line/70 py-[6px] text-right"
+                              className="grid grid-cols-[42px_repeat(6,minmax(0,1fr))] items-center gap-x-1 border-t border-line/70 py-[6px] text-right"
                             >
-                              <span className="text-left text-[10px] uppercase tracking-[0.06em] text-muted">
+                              <span className="whitespace-nowrap text-left text-[9px] uppercase tracking-[0.06em] text-muted">
                                 {CHANNEL_LABEL[channel]}
                               </span>
                               {METRIC_COLS.map((col) => {

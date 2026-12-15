@@ -1,4 +1,5 @@
 import type {
+  AccountStats,
   BrandStats,
   ChatMessage,
   Clip,
@@ -6,6 +7,7 @@ import type {
   IngestBody,
   JobRun,
   Metric,
+  Platform,
   Summary,
 } from "./types";
 
@@ -13,6 +15,8 @@ export type ChangeCount = { created: number; updated: number };
 
 export type IngestReport = {
   clips: ChangeCount;
+  clip_stats: number;
+  accounts: ChangeCount;
   metrics: ChangeCount;
   crons: ChangeCount;
   summary: "created" | "updated" | null;
@@ -27,6 +31,8 @@ export type NewMessage = {
   status?: string;
 };
 
+export type AccountStatsMap = Record<Platform, AccountStats | null>;
+
 export interface Store {
   init(): Promise<void>;
   listClips(): Promise<Clip[]>;
@@ -38,6 +44,7 @@ export interface Store {
   listRuns(limit: number): Promise<JobRun[]>;
   listSummaries(): Promise<Summary[]>;
   getStats(): Promise<BrandStats>;
+  getAccountStats(): Promise<AccountStatsMap>;
   listMessages(afterId: number): Promise<ChatMessage[]>;
   addMessage(input: NewMessage): Promise<ChatMessage>;
   ingest(body: IngestBody): Promise<IngestReport>;
@@ -65,7 +72,7 @@ export async function getStore(): Promise<Store> {
       return store;
     } catch (error) {
       const reason = error instanceof Error ? error.message : "unknown error";
-      console.warn(`Postgres unavailable, using demo store: ${reason}`);
+      console.warn(`Postgres unavailable, using memory store: ${reason}`);
     }
   }
 

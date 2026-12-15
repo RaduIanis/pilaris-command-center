@@ -5,6 +5,6 @@ export const dynamic = "force-dynamic";
 
 export default async function ChatPage() {
   const store = await getStore();
-  const messages = await store.listMessages(0);
+  const messages = await store.listChat(0);
   return <ChatView initialMessages={messages} />;
 }

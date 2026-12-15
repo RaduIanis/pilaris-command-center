@@ -1,16 +1,16 @@
 "use client";
 
-/* eslint-disable @next/next/no-img-element */
-
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import type { Clip, Platform } from "@/lib/types";
-import { PLATFORM_SHORT, PLATFORMS, PLATFORM_LABEL } from "@/lib/types";
-import { formatCompact, formatDuration, timeAgo } from "@/lib/format";
+import { PLATFORMS, PLATFORM_LABEL } from "@/lib/types";
+import { formatCompact, timeAgo } from "@/lib/format";
 import { winRate } from "@/lib/overview";
+import { channelRate, clipEngagement, formatRate, hasChannelData } from "@/lib/stats";
+import { Thumb } from "./Thumb";
 import { EmptyState, Label, PageHeader, Pill } from "./ui";
 import { IconStar } from "./icons";
 
-type SortMode = "views" | "date";
+type SortMode = "views" | "engagement" | "date";
 type Mode = "grid" | "arena";
 
 const CHANNEL_LABEL: Record<Platform, string> = {
@@ -18,6 +18,22 @@ const CHANNEL_LABEL: Record<Platform, string> = {
   youtube: "Shorts",
   instagram: "IG",
 };
+
+const METRIC_COLS = [
+  { key: "views", label: "VIEWS" },
+  { key: "likes", label: "LIKES" },
+  { key: "comments", label: "COM" },
+  { key: "shares", label: "SHARES" },
+  { key: "saves", label: "SAVES" },
+] as const;
+
+function channelSummary(clip: Clip): string {
+  const parts = PLATFORMS.flatMap((channel) => {
+    const value = clip.stats[channel].views;
+    return value === null ? [] : [`${CHANNEL_LABEL[channel]} ${formatCompact(value)}`];
+  });
+  return parts.length > 0 ? parts.join(" · ") : "no views yet";
+}
 
 function Stars({
   rating,
@@ -48,49 +64,6 @@ function Stars({
   );
 }
 
-function PlatformBadge({ platform }: { platform: Platform }) {
-  return (
-    <span className="rounded-full border border-line bg-ink px-2 py-[5px] text-[9px] uppercase tracking-[0.12em] text-soft">
-      {PLATFORM_SHORT[platform]}
-    </span>
-  );
-}
-
-function channelSummary(clip: Clip): string {
-  const parts = PLATFORMS.flatMap((channel) => {
-    const value = clip.views_by_platform[channel];
-    return value === null ? [] : [`${CHANNEL_LABEL[channel]} ${formatCompact(value)}`];
-  });
-  return parts.length > 0 ? parts.join(" · ") : "no views yet";
-}
-
-function Thumb({ clip, className = "" }: { clip: Clip; className?: string }) {
-  return (
-    <div className={`relative aspect-[16/9] w-full overflow-hidden bg-[#0e0e12] ${className}`}>
-      {clip.thumbnail_url ? (
-        <img
-          src={clip.thumbnail_url}
-          alt=""
-          loading="lazy"
-          className="h-full w-full object-cover"
-        />
-      ) : (
-        <div className="absolute inset-0 flex items-center justify-center">
-          <span className="label text-[10px]">No thumbnail</span>
-        </div>
-      )}
-      <div className="absolute left-3 top-3 flex gap-2">
-        {PLATFORMS.filter((platform) => clip.views_by_platform[platform] !== null).map((platform) => (
-          <PlatformBadge key={platform} platform={platform} />
-        ))}
-      </div>
-      <div className="absolute right-3 top-3 rounded-full border border-line bg-ink px-2 py-[5px] text-[9px] uppercase tracking-[0.1em] text-muted tnum">
-        {formatDuration(clip.duration)}
-      </div>
-    </div>
-  );
-}
-
 export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const [clips, setClips] = useState<Clip[]>(initialClips);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
@@ -102,15 +75,19 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered = clips.filter((clip) => {
-      if (platform !== "all" && clip.views_by_platform[platform] === null) return false;
+      if (platform !== "all" && !hasChannelData(clip.stats[platform])) return false;
       if (!needle) return true;
       return clip.hook.toLowerCase().includes(needle) || (clip.format ?? "").toLowerCase().includes(needle);
     });
-    return filtered.sort((a, b) =>
-      sort === "views"
-        ? b.views - a.views
-        : new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime(),
-    );
+    return filtered.sort((a, b) => {
+      if (sort === "views") return b.views - a.views;
+      if (sort === "engagement") {
+        const left = clipEngagement(a.stats) ?? -1;
+        const right = clipEngagement(b.stats) ?? -1;
+        return right - left;
+      }
+      return new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime();
+    });
   }, [clips, platform, sort, query]);
 
   async function rate(id: string, value: number) {
@@ -135,6 +112,12 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
   const filters: Array<{ key: "all" | Platform; label: string }> = [
     { key: "all", label: "All" },
     ...PLATFORMS.map((platformKey) => ({ key: platformKey, label: PLATFORM_LABEL[platformKey] })),
+  ];
+
+  const sortOptions: Array<{ key: SortMode; label: string }> = [
+    { key: "views", label: "Views" },
+    { key: "engagement", label: "Engagement" },
+    { key: "date", label: "Recent" },
   ];
 
   return (
@@ -187,18 +170,18 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
             })}
             <div className="ml-auto flex items-center gap-2">
               <span className="label hidden text-[9px] sm:inline">Sort</span>
-              {(["views", "date"] as SortMode[]).map((option) => (
+              {sortOptions.map((option) => (
                 <button
-                  key={option}
+                  key={option.key}
                   type="button"
-                  onClick={() => setSort(option)}
+                  onClick={() => setSort(option.key)}
                   className={`rounded-full border px-3 py-[7px] text-[12px] transition-colors ${
-                    sort === option
+                    sort === option.key
                       ? "border-[#3a3a44] text-soft"
                       : "border-line text-muted hover:text-soft"
                   }`}
                 >
-                  {option === "views" ? "Views" : "Newest"}
+                  {option.label}
                 </button>
               ))}
             </div>
@@ -218,73 +201,106 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
                 clips.length === 0
                   ? "No clips yet"
                   : platform !== "all"
-                    ? `No ${PLATFORM_LABEL[platform]} numbers yet`
+                    ? `No ${PLATFORM_LABEL[platform]} data yet`
                     : "Nothing matches this filter"
               }
               hint={
                 clips.length === 0
                   ? "Send a clips array to /api/ingest. Each clip needs an id and a hook."
                   : platform !== "all"
-                    ? `No clip has a ${PLATFORM_LABEL[platform]} view count yet. Send views_${platform === "tiktok" ? "tt" : platform === "youtube" ? "shorts" : "ig"} to /api/ingest when the numbers arrive.`
+                    ? `No clip has ${PLATFORM_LABEL[platform]} numbers yet. Send clips[].stats with platform "${platform === "youtube" ? "shorts" : platform}" to /api/ingest.`
                     : "Clear the search or pick another channel to see the rest of the clips."
               }
             />
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {visible.map((clip) => (
-                <article key={clip.id} className="panel overflow-hidden">
-                  <Thumb clip={clip} />
-                  <div className="p-4">
-                    <p className="line-clamp-2 min-h-[2.6em] text-[14px] leading-snug text-[#f2f2f4]">
-                      {clip.hook}
-                    </p>
+              {visible.map((clip) => {
+                const engagement = clipEngagement(clip.stats);
+                return (
+                  <article key={clip.id} className="panel overflow-hidden">
+                    <Thumb clip={clip} />
+                    <div className="p-4">
+                      <p className="line-clamp-2 min-h-[2.6em] text-[14px] leading-snug text-[#f2f2f4]">
+                        {clip.hook}
+                      </p>
 
-                    <div className="mt-3 flex items-baseline gap-2">
-                      <span className="tnum text-[20px] leading-none text-lime">
-                        {formatCompact(clip.views)}
-                      </span>
-                      <span className="text-[11px] uppercase tracking-[0.1em] text-muted">
-                        total views
-                      </span>
-                    </div>
-
-                    <div className="mt-3 grid grid-cols-3 gap-2 border-t border-line pt-3">
-                      {PLATFORMS.map((channel) => {
-                        const value = clip.views_by_platform[channel];
-                        return (
-                          <div key={channel}>
-                            <div className="label text-[9px]">{CHANNEL_LABEL[channel]}</div>
-                            <div
-                              className={`tnum mt-1 text-[13px] ${
-                                value === null ? "text-[11px] text-muted" : "text-soft"
-                              }`}
-                            >
-                              {value === null ? "no data yet" : formatCompact(value)}
-                            </div>
+                      <div className="mt-3 flex items-end justify-between gap-3">
+                        <div className="flex items-baseline gap-2">
+                          <span className="tnum text-[20px] leading-none text-lime">
+                            {clip.views > 0 ? formatCompact(clip.views) : "—"}
+                          </span>
+                          <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
+                            total views
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <div className={`tnum text-[13px] ${engagement === null ? "text-[11px] text-muted" : "text-soft"}`}>
+                            {engagement === null ? "no data yet" : formatRate(engagement)}
                           </div>
-                        );
-                      })}
-                    </div>
+                          <div className="label mt-1 text-[8px]">engagement</div>
+                        </div>
+                      </div>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
-                      <span>{timeAgo(clip.posted_at)}</span>
-                      {clip.format ? <span>{clip.format}</span> : null}
-                      <span className="tnum">
-                        {clip.wins + clip.losses === 0
-                          ? "no arena votes yet"
-                          : `${clip.wins}W · ${clip.losses}L`}
-                      </span>
-                    </div>
+                      <div className="mt-4 border-t border-line pt-3">
+                        <div className="grid grid-cols-[34px_repeat(6,minmax(0,1fr))] gap-x-1 pb-2 text-right">
+                          <span />
+                          {METRIC_COLS.map((col) => (
+                            <span key={col.key} className="label text-[8px]">
+                              {col.label}
+                            </span>
+                          ))}
+                          <span className="label text-[8px]">ENG</span>
+                        </div>
+                        {PLATFORMS.map((channel) => {
+                          const metric = clip.stats[channel];
+                          const rate = channelRate(metric);
+                          return (
+                            <div
+                              key={channel}
+                              className="grid grid-cols-[34px_repeat(6,minmax(0,1fr))] items-center gap-x-1 border-t border-line/70 py-[6px] text-right"
+                            >
+                              <span className="text-left text-[10px] uppercase tracking-[0.06em] text-muted">
+                                {CHANNEL_LABEL[channel]}
+                              </span>
+                              {METRIC_COLS.map((col) => {
+                                const value = metric[col.key];
+                                return (
+                                  <span
+                                    key={col.key}
+                                    className={`tnum text-[11px] ${value === null ? "text-[#4a4a55]" : "text-soft"}`}
+                                  >
+                                    {value === null ? "—" : formatCompact(value)}
+                                  </span>
+                                );
+                              })}
+                              <span className={`tnum text-[11px] ${rate === null ? "text-[#4a4a55]" : "text-soft"}`}>
+                                {formatRate(rate)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
 
-                    <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
-                      <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
-                      <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
-                        {clip.rating > 0 ? `Rated ${clip.rating}` : "Rate"}
-                      </span>
+                      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+                        <span>{timeAgo(clip.posted_at)}</span>
+                        {clip.format ? <span>{clip.format}</span> : null}
+                        <span className="tnum">
+                          {clip.wins + clip.losses === 0
+                            ? "no arena votes yet"
+                            : `${clip.wins}W · ${clip.losses}L`}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
+                        <Stars rating={clip.rating} onRate={(value) => rate(clip.id, value)} />
+                        <span className="text-[10px] uppercase tracking-[0.1em] text-muted">
+                          {clip.rating > 0 ? `Rated ${clip.rating}` : "Rate"}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           )}
         </>

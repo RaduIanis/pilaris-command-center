@@ -2,37 +2,66 @@ import { NextResponse } from "next/server";
 import { isIngestAuthorised } from "@/lib/auth";
 import { getStore } from "@/lib/store";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * POST /api/tasks/done (header x-ingest-token or ?token=)
- * Body: { "id": 3, "result": "text" }
- * Marks the task done and stores the result. Idempotent: the first result is kept;
- * a second call returns already_done: true and the same task.
- * Response: { ok, already_done, task: { id, body, status, result, created_at, done_at } }
+ * Marks a task done. Auth: Authorization: Bearer $INGEST_TOKEN.
+ * Body: { "id": 3, "result": "posted n14 on TikTok and Shorts" }. `result` is optional.
+ * Idempotent: a second call keeps the first result and returns the same task with already_done: true.
  */
 export async function POST(request: Request) {
+  if (!process.env.INGEST_TOKEN) {
+    return NextResponse.json(
+      { ok: false, error: "INGEST_TOKEN is not set on the server" },
+      { status: 500 },
+    );
+  }
   if (!isIngestAuthorised(request)) {
-    return NextResponse.json({ error: "unauthorised" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: "unauthorised" }, { status: 401 });
   }
-  let payload: { id?: unknown; result?: unknown };
+
+  let payload: unknown;
   try {
-    payload = (await request.json()) as { id?: unknown; result?: unknown };
+    payload = await request.json();
   } catch {
-    return NextResponse.json({ error: "invalid JSON" }, { status: 400 });
+    return NextResponse.json({ ok: false, error: "invalid JSON" }, { status: 400 });
   }
-  const id = Number(payload.id);
-  if (!Number.isInteger(id) || id <= 0) {
-    return NextResponse.json({ error: "id must be a positive integer" }, { status: 400 });
+
+  const record = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
+  const rawId = record.id;
+  const id =
+    typeof rawId === "number" && Number.isInteger(rawId) && rawId > 0
+      ? rawId
+      : typeof rawId === "string" && /^\d+$/.test(rawId.trim())
+        ? Number(rawId.trim())
+        : null;
+  if (id === null) {
+    return NextResponse.json({ ok: false, error: "id must be a positive integer" }, { status: 400 });
   }
-  const result = typeof payload.result === "string" ? payload.result.trim() : "";
-  if (result.length > 8000) {
-    return NextResponse.json({ error: "result is too long (max 8000 characters)" }, { status: 400 });
+
+  if (record.result !== undefined && record.result !== null && typeof record.result !== "string") {
+    return NextResponse.json({ ok: false, error: "result must be a string" }, { status: 400 });
   }
+  const rawResult = typeof record.result === "string" ? record.result.trim() : "";
+  const result = rawResult.length > 0 ? rawResult.slice(0, 2000) : null;
+
   const store = await getStore();
-  const outcome = await store.completeTask(id, result || null);
-  if (outcome.kind === "not_found") {
-    return NextResponse.json({ error: "task not found" }, { status: 404 });
+  const outcome = await store.completeTask(id, result);
+  if (!outcome.ok) {
+    return NextResponse.json({ ok: false, error: "task not found" }, { status: 404 });
   }
-  return NextResponse.json({ ok: true, already_done: outcome.already_done, task: outcome.task });
+
+  return NextResponse.json({
+    ok: true,
+    already_done: outcome.already,
+    task: {
+      id: outcome.task.id,
+      body: outcome.task.body,
+      status: outcome.task.status,
+      result: outcome.task.result,
+      created_at: outcome.task.created_at,
+      done_at: outcome.task.done_at,
+    },
+  });
 }

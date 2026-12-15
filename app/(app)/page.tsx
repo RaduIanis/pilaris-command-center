@@ -1,8 +1,15 @@
 import Link from "next/link";
 import { getStore } from "@/lib/store";
 import { buildOverview } from "@/lib/overview";
-import { formatCompact, formatDelta, longDate, timeAgo } from "@/lib/format";
-import { PLATFORM_LABEL, type Platform } from "@/lib/types";
+import {
+  bucharestToday,
+  formatCompact,
+  formatDelta,
+  longDate,
+  shortDate,
+  timeAgo,
+} from "@/lib/format";
+import { PLATFORM_SHORT, PLATFORMS, type Platform } from "@/lib/types";
 import { Delta, EmptyState, Label, PageHeader, SectionLabel } from "@/components/ui";
 import { Sparkline } from "@/components/Sparkline";
 import { SummaryCard } from "@/components/SummaryCard";
@@ -21,6 +28,10 @@ const CHANNEL_NOTE: Record<Platform, string> = {
   instagram: "IG",
 };
 
+function dayLabel(date: string): string {
+  return shortDate(`${date}T12:00:00Z`);
+}
+
 export default async function OverviewPage() {
   const store = await getStore();
   const [clips, metrics, crons, summaries, stats, runs] = await Promise.all([
@@ -32,9 +43,20 @@ export default async function OverviewPage() {
     store.listRuns(1),
   ]);
 
-  const data = buildOverview(clips, metrics, crons, summaries, stats);
-  const totalDelta = formatDelta(data.totalToday, data.totalYesterday);
+  const data = buildOverview(clips, metrics, crons, summaries, stats, runs.length > 0);
+  const anyMetrics = data.series.some((series) => series.hasData);
+  const isToday = data.asOf === bucharestToday();
+  const totalDelta = formatDelta(data.totalLatest, data.totalPrevious);
   const lastRun = runs[0];
+
+  const headlineLabel = !data.asOf
+    ? "Views"
+    : isToday
+      ? "Views today"
+      : `Views · ${dayLabel(data.asOf)}`;
+  const compareNote = data.prevDate
+    ? `${formatCompact(data.totalPrevious)} on ${isToday && data.prevDate ? "yesterday" : dayLabel(data.prevDate)}`
+    : null;
 
   return (
     <div>
@@ -43,22 +65,24 @@ export default async function OverviewPage() {
       <section className="grid gap-4 lg:grid-cols-[1.12fr_1fr]">
         <div className="panel p-5 md:p-6">
           <div className="flex items-center justify-between">
-            <Label>Views today</Label>
-            <Delta value={totalDelta.text} direction={totalDelta.direction} />
+            <Label>{headlineLabel}</Label>
+            {anyMetrics ? <Delta value={totalDelta.text} direction={totalDelta.direction} /> : null}
           </div>
 
           <div className="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <span className="tnum text-[48px] leading-none tracking-[-0.045em] md:text-[60px]">
-              {formatCompact(data.totalToday)}
+              {anyMetrics ? formatCompact(data.totalLatest) : "—"}
             </span>
-            <span className="tnum text-[12px] text-muted">
-              {formatCompact(data.totalYesterday)} yesterday
-            </span>
+            {compareNote ? (
+              <span className="tnum text-[12px] text-muted">{compareNote}</span>
+            ) : (
+              <span className="text-[12px] text-muted">no daily numbers yet</span>
+            )}
           </div>
 
           <div className="mt-6">
             {data.series.map((series) => {
-              const delta = formatDelta(series.today, series.yesterday);
+              const delta = formatDelta(series.latest, series.previous);
               return (
                 <div
                   key={series.platform}
@@ -70,13 +94,19 @@ export default async function OverviewPage() {
                     </div>
                     <div className="label mt-1 text-[9px]">{CHANNEL_NOTE[series.platform]}</div>
                   </div>
-                  <Sparkline values={series.values} />
-                  <div className="ml-auto text-right">
-                    <div className="tnum text-[15px]">{formatCompact(series.today)}</div>
-                    <div className="mt-1">
-                      <Delta value={delta.text} direction={delta.direction} />
-                    </div>
-                  </div>
+                  {series.hasData ? (
+                    <>
+                      <Sparkline values={series.values} />
+                      <div className="ml-auto text-right">
+                        <div className="tnum text-[15px]">{formatCompact(series.latest)}</div>
+                        <div className="mt-1">
+                          <Delta value={delta.text} direction={delta.direction} />
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <span className="ml-auto text-[12px] text-muted">no data yet</span>
+                  )}
                 </div>
               );
             })}
@@ -116,7 +146,9 @@ export default async function OverviewPage() {
                 </span>
                 <span className="text-[11px] uppercase tracking-[0.1em] text-muted">views</span>
                 <span className="ml-auto text-[11px] text-muted">
-                  {PLATFORM_LABEL[data.best.platform]}
+                  {PLATFORMS.filter((platform) => data.best?.views_by_platform[platform] !== null)
+                    .map((platform) => PLATFORM_SHORT[platform])
+                    .join(" + ")}
                 </span>
               </div>
             </Link>
@@ -132,9 +164,22 @@ export default async function OverviewPage() {
       </section>
 
       <section className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <StatusCell label="Jobs running" value={String(data.jobs.running)} note="in progress" accent />
-        <StatusCell label="Jobs failed" value={String(data.jobs.failed)} note="need a look" />
-        <StatusCell label="Jobs waiting" value={String(data.jobs.waiting)} note="on schedule" />
+        <StatusCell
+          label="Jobs scheduled"
+          value={String(data.jobs.scheduled)}
+          note="Bucharest time"
+          accent
+        />
+        <StatusCell
+          label="Jobs running"
+          value={data.jobs.hasRunData ? String(data.jobs.running) : "—"}
+          note={data.jobs.hasRunData ? "in progress" : "no run data yet"}
+        />
+        <StatusCell
+          label="Jobs failed"
+          value={data.jobs.hasRunData ? String(data.jobs.failed) : "—"}
+          note={data.jobs.hasRunData ? "need a look" : "no run data yet"}
+        />
         <StatusCell label="Pilaris users" value={formatCompact(data.stats.users)} note="hosted players" />
         <StatusCell label="Servers" value={String(data.stats.servers)} note="live worlds" />
       </section>
@@ -144,7 +189,9 @@ export default async function OverviewPage() {
           right={
             lastRun ? (
               <span className="text-[11px] text-muted">Last job run {timeAgo(lastRun.ran_at)}</span>
-            ) : null
+            ) : (
+              <span className="text-[11px] text-muted">No job runs recorded yet</span>
+            )
           }
         >
           The day in words

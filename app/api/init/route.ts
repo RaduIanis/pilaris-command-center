@@ -1,31 +1,23 @@
 import { NextResponse } from "next/server";
-import { isAuthed } from "@/lib/auth";
-import { getStore } from "@/lib/store";
+import { getStore, storeMode } from "@/lib/store";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  return NextResponse.json({
-    ok: true,
-    hint: "POST with the owner session cookie or Bearer SESSION_SECRET to create the tables and seed data.",
-  });
-}
-
-export async function POST(request: Request) {
-  const bearer = request.headers.get("authorization") === `Bearer ${process.env.SESSION_SECRET ?? ""}` && Boolean(process.env.SESSION_SECRET);
-  if (!bearer && !(await isAuthed())) {
-    return NextResponse.json({ error: "unauthorised" }, { status: 401 });
-  }
+async function run() {
   const store = await getStore();
+  await store.init();
   const [clips, crons, chat, tasks] = await Promise.all([
     store.listClips(),
     store.listCrons(),
     store.listChat(0),
     store.listTasks(100),
   ]);
+
   return NextResponse.json({
     ok: true,
-    mode: process.env.DATABASE_URL ? "postgres" : "memory",
+    mode: storeMode(),
+    schema: "ready",
     counts: {
       clips: clips.length,
       crons: crons.length,
@@ -33,4 +25,12 @@ export async function POST(request: Request) {
       tasks: tasks.length,
     },
   });
+}
+
+export async function GET() {
+  return run();
+}
+
+export async function POST() {
+  return run();
 }

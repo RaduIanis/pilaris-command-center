@@ -16,10 +16,8 @@ export type CommandClip = {
 type Item = { id: string; group: string; label: string; hint?: string; run: () => void };
 
 const PAGES = [
-  { href: "/", label: "Overview", hint: "Views, charts, top clips" },
-  { href: "/clips", label: "Clips", hint: "Metric table per channel" },
-  { href: "/schedule", label: "Schedule", hint: "Cron jobs" },
-  { href: "/chat", label: "Chat", hint: "Thread with Buffy" },
+  { href: "/", label: "Overview", hint: "Posting timeline, charts" },
+  { href: "/clips", label: "Clips", hint: "Instagram stats per clip" },
 ];
 
 export function CommandBar({
@@ -112,7 +110,7 @@ export function CommandBar({
         id: "action:export",
         group: "Actions",
         label: "Export clips as CSV",
-        hint: "views, likes, comments, shares, saves per channel",
+        hint: "Instagram views, likes, comments, engagement",
         run: () => {
           close();
           window.location.assign("/api/clips/export");

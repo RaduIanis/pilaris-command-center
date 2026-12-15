@@ -2,22 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
-import type { ChatMessage } from "@/lib/types";
+import { useState, type ReactNode } from "react";
 import { CommandBar, type CommandClip } from "./CommandBar";
-import { IconChat, IconClips, IconOverview, IconSchedule } from "./icons";
-import { OdometerNumber } from "./OdometerNumber";
+import { IconClips, IconOverview } from "./icons";
 
 const NAV = [
   { href: "/", label: "Overview", Icon: IconOverview },
   { href: "/clips", label: "Clips", Icon: IconClips },
-  { href: "/schedule", label: "Schedule", Icon: IconSchedule },
-  { href: "/chat", label: "Chat", Icon: IconChat },
 ];
-
-const SEEN_KEY = "pilaris_chat_seen";
-const SEEN_EVENT = "pilaris-chat-seen";
-const UNREAD_POLL_MS = 15000;
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -26,44 +18,6 @@ function isActive(pathname: string, href: string): boolean {
 export function Shell({ children, clips }: { children: ReactNode; clips: CommandClip[] }) {
   const pathname = usePathname() ?? "/";
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [unread, setUnread] = useState(0);
-  const onChat = pathname.startsWith("/chat");
-
-  // Unread badge: count Buffy replies newer than the last chat message the owner has seen.
-  useEffect(() => {
-    if (onChat) {
-      setUnread(0);
-      return;
-    }
-    let cancelled = false;
-    const check = async () => {
-      let seen = 0;
-      try {
-        const raw = Number(window.localStorage.getItem(SEEN_KEY) ?? "0");
-        seen = Number.isFinite(raw) && raw > 0 ? raw : 0;
-      } catch {
-        seen = 0;
-      }
-      try {
-        const response = await fetch(`/api/chat?after=${seen}`, { cache: "no-store" });
-        if (!response.ok) return;
-        const data = (await response.json()) as { messages: ChatMessage[] };
-        if (cancelled) return;
-        setUnread(data.messages.filter((message) => message.role === "buffy").length);
-      } catch {
-        /* the next poll will retry */
-      }
-    };
-    void check();
-    const timer = window.setInterval(check, UNREAD_POLL_MS);
-    const onSeen = () => setUnread(0);
-    window.addEventListener(SEEN_EVENT, onSeen);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener(SEEN_EVENT, onSeen);
-    };
-  }, [onChat, pathname]);
 
   function openPalette() {
     setPaletteOpen(true);
@@ -98,7 +52,6 @@ export function Shell({ children, clips }: { children: ReactNode; clips: Command
         <nav className="mt-5 flex flex-col gap-1">
           {NAV.map(({ href, label, Icon }) => {
             const active = isActive(pathname, href);
-            const showBadge = href === "/chat" && unread > 0;
             return (
               <Link
                 key={href}
@@ -109,17 +62,7 @@ export function Shell({ children, clips }: { children: ReactNode; clips: Command
               >
                 <Icon className={active ? "text-lime" : "text-muted"} />
                 {label}
-                {showBadge ? (
-                  <span
-                    className="tnum ml-auto min-w-[18px] rounded-full bg-lime px-[5px] py-[1px] text-center text-[10px] font-semibold leading-[16px] text-ink"
-                    aria-label={`${unread} unread replies`}
-                  >
-                    {unread > 9 ? "9+" : <OdometerNumber value={unread} />}
-                  </span>
-                ) : null}
-                {active ? (
-                  <span className={`${showBadge ? "" : "ml-auto"} h-1 w-1 rounded-full bg-lime`} />
-                ) : null}
+                {active ? <span className="ml-auto h-1 w-1 rounded-full bg-lime" /> : null}
               </Link>
             );
           })}
@@ -165,10 +108,9 @@ export function Shell({ children, clips }: { children: ReactNode; clips: Command
       </div>
 
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-ink md:hidden">
-        <div className="grid grid-cols-4 pb-[env(safe-area-inset-bottom)]">
+        <div className="grid grid-cols-2 pb-[env(safe-area-inset-bottom)]">
           {NAV.map(({ href, label, Icon }) => {
             const active = isActive(pathname, href);
-            const showBadge = href === "/chat" && unread > 0;
             return (
               <Link
                 key={href}
@@ -177,12 +119,7 @@ export function Shell({ children, clips }: { children: ReactNode; clips: Command
                   active ? "text-lime" : "text-muted"
                 }`}
               >
-                <span className="relative">
-                  <Icon size={19} />
-                  {showBadge ? (
-                    <span className="absolute -right-[9px] -top-[4px] h-[7px] w-[7px] rounded-full bg-lime" />
-                  ) : null}
-                </span>
+                <Icon size={19} />
                 {label}
               </Link>
             );

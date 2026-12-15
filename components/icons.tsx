@@ -24,23 +24,6 @@ export function IconClips({ className, size = 18 }: IconProps) {
   );
 }
 
-export function IconSchedule({ className, size = 18 }: IconProps) {
-  return (
-    <svg {...base(size)} className={className} fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <circle cx="10" cy="10" r="7.5" />
-      <path d="M10 5.8V10l3 1.8" />
-    </svg>
-  );
-}
-
-export function IconChat({ className, size = 18 }: IconProps) {
-  return (
-    <svg {...base(size)} className={className} fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-      <path d="M3 5.5A2.5 2.5 0 015.5 3h9A2.5 2.5 0 0117 5.5v6a2.5 2.5 0 01-2.5 2.5H9l-4 3v-3H5.5A2.5 2.5 0 013 11.5z" />
-    </svg>
-  );
-}
-
 export function IconStar({
   filled,
   size = 14,

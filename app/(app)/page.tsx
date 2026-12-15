@@ -6,37 +6,32 @@ export const dynamic = "force-dynamic";
 
 /**
  * Overview: saved numbers from Postgres render first; the client component
- * then polls /api/live every 15s and overrides the current totals with the
- * live feed. Live items are folded into the saved clips on the client
- * (mergeLiveIntoClips), so day/week/month stats and the daily total include
- * today's clips even before they are ingested into Postgres. The conversion
- * funnel comes from the saved snapshots (see lib/funnel.ts).
+ * then polls /api/live every 15s and overrides the Instagram totals with
+ * the live feed. Live items are folded into the saved clips on the client
+ * (mergeLiveIntoClips), so the charts, KPI strip and posting timeline
+ * include today's clips even before they are ingested into Postgres.
+ * Saved job runs feed the reddit dots on the posting timeline.
  */
 export default async function OverviewPage() {
   const store = await getStore();
-  const [clips, crons, summaries, stats, runs, accounts, tasks, funnel] = await Promise.all([
+  const [clips, stats, runs, accounts, funnel] = await Promise.all([
     store.listClips(),
-    store.listCrons(),
-    store.listSummaries(),
     store.getStats(),
-    store.listRuns(1),
+    store.listRuns(100),
     store.getAccountStats(),
-    store.listTasks(20),
     store.listFunnel(),
   ]);
 
-  const data = buildOverview(clips, crons, summaries, stats, accounts, runs.length > 0);
+  // Channel totals only; jobs/summaries no longer render on the overview.
+  const data = buildOverview(clips, [], [], stats, accounts, runs.length > 0);
 
   return (
     <LiveOverview
       channels={data.channels}
       clips={clips}
-      summaries={summaries}
-      lastRun={runs[0] ?? null}
-      jobs={data.jobs}
       stats={data.stats}
-      tasks={tasks}
       funnel={funnel}
+      runs={runs}
     />
   );
 }

@@ -70,9 +70,64 @@ body {
   line-height: 1;
 }
 
+/* Chart entrance animations (components/Charts.tsx): bars grow from the
+   baseline, bars/rows fade/slide in once on mount. transform-box makes the
+   SVG rect scale from its own bottom edge instead of the SVG origin. */
+@keyframes chart-bar-in {
+  from {
+    transform: scaleY(0.3);
+    opacity: 0.6;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.chart-bar {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: chart-bar-in 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes chart-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chart-fade-in {
+  animation: chart-fade-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes chart-grow-x {
+  from {
+    transform: scaleX(0.04);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.chart-grow-x {
+  transform-origin: 0% 50%;
+  animation: chart-grow-x 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .odometer-strip {
     transition: none;
+  }
+
+  .chart-bar,
+  .chart-fade-in,
+  .chart-grow-x {
+    animation: none;
   }
 }
 

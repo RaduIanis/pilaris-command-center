@@ -4,8 +4,6 @@
 
 import { useEffect, useState } from "react";
 import type { Clip } from "@/lib/types";
-import { PLATFORM_SHORT, PLATFORMS } from "@/lib/types";
-import { hasChannelData } from "@/lib/stats";
 import { formatDuration } from "@/lib/format";
 import { resolveThumbSources, type ResolvedMedia } from "@/lib/media";
 
@@ -86,21 +84,9 @@ export function Thumb({
       ) : null}
 
       {compact ? null : (
-        <>
-          <div className="pointer-events-none absolute left-3 top-3 flex gap-2">
-            {PLATFORMS.filter((platform) => hasChannelData(clip.stats[platform])).map((platform) => (
-              <span
-                key={platform}
-                className="rounded-full border border-line bg-ink/90 px-2 py-[5px] text-[9px] uppercase tracking-[0.12em] text-soft"
-              >
-                {PLATFORM_SHORT[platform]}
-              </span>
-            ))}
-          </div>
-          <div className="tnum pointer-events-none absolute right-3 top-3 rounded-full border border-line bg-ink/90 px-2 py-[5px] text-[9px] uppercase tracking-[0.1em] text-muted">
-            {formatDuration(clip.duration)}
-          </div>
-        </>
+        <div className="tnum pointer-events-none absolute right-3 top-3 rounded-full border border-line bg-ink/90 px-2 py-[5px] text-[9px] uppercase tracking-[0.1em] text-muted">
+          {formatDuration(clip.duration)}
+        </div>
       )}
     </div>
   );

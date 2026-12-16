@@ -11,10 +11,16 @@ import type { Clip } from "./types";
  * Range support. A clip matches a manifest entry when any of its texts
  * (hook/title or caption) contains any of the entry's keys, case-insensitive;
  * the same creative carries the same text on TikTok, YouTube and Instagram,
- * so one entry serves every platform version of a clip. First entry wins.
+ * so one entry serves every platform version of a clip. When several entries
+ * match, the longest (most specific) key wins — a generic hook prefix reused
+ * by a later creative ("aternos: 4 hours queue") must not shadow that later
+ * clip's own specific entry ("aternos: 4 hours queue. pilaris: 0 seconds").
+ * `resolveMediaForClips` additionally keeps a file with the creative it was
+ * made for: a later clip that merely reuses the same hook prefix but has a
+ * different distinguishing text does not inherit the older clip's file.
  * Unmatched clips fall back to their stored thumbnail, then the YouTube
  * hqdefault thumb, then a branded placeholder image, so no card ever shows
- * a broken image.
+ * a broken image — or another clip's footage.
  */
 
 export const MEDIA_MANIFEST_URL = "https://stats.sneaky.cv/media.json";
@@ -78,7 +84,8 @@ export function buildMediaUrl(base: string, file: string): string {
  * Parses the upstream manifest payload. Never throws: a non-object payload
  * or a missing/invalid `base` (with only relative files) becomes null, and
  * malformed entries are dropped instead of failing the whole manifest.
- * Entries keep their upstream order; the first matching entry wins a clip.
+ * Entries keep their upstream order (the tie-break when two matching keys
+ * are equally long); the longest matching key wins a clip.
  */
 export function parseMediaManifest(input: unknown): MediaManifest | null {
   if (!isRecord(input)) return null;
@@ -102,9 +109,12 @@ export function parseMediaManifest(input: unknown): MediaManifest | null {
 }
 
 /**
- * Finds the manifest entry for a clip: the first entry (in manifest order)
- * where any of the clip's texts contains any of the entry's keys,
- * case-insensitive substring on both sides. Null when nothing matches.
+ * Finds the manifest entry for a clip: every entry whose keys appear in any
+ * of the clip's texts (case-insensitive substring on both sides) is a
+ * candidate, and the longest matching key wins (ties keep manifest order).
+ * Longest-wins matters when a later creative reuses an older hook prefix:
+ * its own longer key must beat the older clip's generic prefix entry no
+ * matter where each sits in the manifest. Null when nothing matches.
  */
 export function findMediaForClip(
   clip: MediaMatchText,
@@ -115,20 +125,113 @@ export function findMediaForClip(
     .filter((text): text is string => typeof text === "string" && text.trim().length > 0)
     .map((text) => text.toLowerCase());
   if (haystacks.length === 0) return null;
+  let best: ResolvedMedia | null = null;
+  let bestKeyLength = -1;
   for (const entry of manifest.entries) {
     for (const key of entry.keys) {
       const needle = key.trim().toLowerCase();
-      if (!needle) continue;
+      if (!needle || needle.length <= bestKeyLength) continue;
       if (haystacks.some((haystack) => haystack.includes(needle))) {
-        return {
+        best = {
           entry,
           videoUrl: buildMediaUrl(manifest.base, entry.video),
           thumbUrl: buildMediaUrl(manifest.base, entry.thumb),
         };
+        bestKeyLength = needle.length;
       }
     }
   }
-  return null;
+  return best;
+}
+
+/**
+ * Token containment (overlap / smaller set) at or above this means two
+ * texts describe the same creative — the same bar the live merge uses to
+ * group a TikTok/Instagram pair into one card (GROUP_MIN in lib/liveMerge.ts).
+ */
+const SAME_CREATIVE_MIN = 0.85;
+
+function mediaTokens(text: string | null | undefined): Set<string> {
+  if (!text) return new Set();
+  const cleaned = text
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/#[\p{L}\p{N}_]+/gu, " ");
+  return new Set(cleaned.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+}
+
+function tokenContainment(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let overlap = 0;
+  for (const token of a) if (b.has(token)) overlap += 1;
+  return overlap / Math.min(a.size, b.size);
+}
+
+/**
+ * The text that identifies a clip's creative for media ownership: its hook
+ * when it has one, otherwise its caption (platform synthetics carry the
+ * caption as the hook, merged clips carry both — the hook is the title the
+ * platforms share).
+ */
+function creativeTokens(clip: Pick<Clip, "hook" | "caption">): Set<string> {
+  const hook = mediaTokens(clip.hook);
+  if (hook.size > 0) return hook;
+  return mediaTokens(clip.caption);
+}
+
+/**
+ * Resolves each clip to its manifest media, keyed by clip id, with one
+ * extra guard on top of `findMediaForClip`: a manifest file belongs to the
+ * creative it was made for. When several clips match the same entry, the
+ * earliest posted clip's creative owns the file; a later clip that matches
+ * only through a shared hook prefix but whose identifying text diverges
+ * (a new creative reusing the old hook's first sentence with a different
+ * second clause) gets no manifest media and falls back to its own stored
+ * thumbnail / YouTube thumb / placeholder instead of showing the older
+ * clip's footage. Reposts and platform versions of one creative (near
+ * identical text) keep sharing the file, and a later clip with its own
+ * longer key matches a different entry altogether, so it is unaffected.
+ */
+export function resolveMediaForClips(
+  clips: Clip[],
+  manifest: MediaManifest | null,
+): Map<string, ResolvedMedia> {
+  const resolved = new Map<string, ResolvedMedia>();
+  if (!manifest) return resolved;
+
+  const byEntry = new Map<MediaManifestEntry, Clip[]>();
+  for (const clip of clips) {
+    const media = findMediaForClip(clip, manifest);
+    if (!media) continue;
+    resolved.set(clip.id, media);
+    const group = byEntry.get(media.entry) ?? [];
+    group.push(clip);
+    byEntry.set(media.entry, group);
+  }
+
+  for (const group of byEntry.values()) {
+    if (group.length < 2) continue;
+    const postedMs = (clip: Clip): number | null => {
+      const ms = new Date(clip.posted_at).getTime();
+      return Number.isNaN(ms) ? null : ms;
+    };
+    const ordered = [...group].sort((a, b) => {
+      const left = postedMs(a);
+      const right = postedMs(b);
+      if (left !== null && right !== null && left !== right) return left - right;
+      if (left !== null && right === null) return -1;
+      if (left === null && right !== null) return 1;
+      return a.id.localeCompare(b.id);
+    });
+    const owner = ordered[0] as Clip;
+    const ownerTokens = creativeTokens(owner);
+    for (const clip of ordered.slice(1)) {
+      if (tokenContainment(creativeTokens(clip), ownerTokens) < SAME_CREATIVE_MIN) {
+        resolved.delete(clip.id);
+      }
+    }
+  }
+  return resolved;
 }
 
 /**

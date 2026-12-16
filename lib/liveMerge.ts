@@ -355,16 +355,27 @@ function syntheticClip(entries: LiveEntry[]): Clip {
  *
  * - An item matching a saved clip (external id in the clip id/url, else
  *   title/hook text containment with a 12h post-time guard for dated items)
- *   updates that clip's channel numbers; live values win per field.
+ *   updates that clip's channel numbers; live values win per field. YouTube
+ *   items are undated, so an external-id match is their only direct route
+ *   to a saved clip: a text-only YouTube match is deferred until dated
+ *   twins have had their say, because an undated item fuzzy-matching an old
+ *   saved hook (a reused prefix like "aternos: 4 hours queue") would steal
+ *   the Short's views onto the wrong clip while its real TikTok twin shows
+ *   a dash.
  * - Unmatched Instagram/TikTok items of one creative (near-identical text,
  *   posted within 12h) become one synthetic clip; remaining items become
  *   their own synthetic clips, with stable ids so polls update in place.
  *   TikTok synthetics have no link (the feed has none); Instagram/YouTube
  *   synthetics link to the canonical reel/Shorts URL of their code/id.
- * - YouTube items have no date: they adopt the day of a confidently matched
- *   saved clip or dated twin. A YouTube item matching nothing stays undated
- *   (posted_at "") — it still appears in the gallery, but is excluded from
- *   day buckets rather than guessed into one.
+ * - YouTube items have no date: they anchor to a confidently matched dated
+ *   twin first — a saved clip that received a dated item, a TikTok/Instagram
+ *   pair, or even a lone dated TikTok/Instagram item of the same creative
+ *   (a clip live on TikTok + Shorts before its Instagram twin lands must
+ *   still join up) — and only then, when no dated twin explains it and one
+ *   saved clip beats every other by a clear margin, to a saved clip by
+ *   text. A YouTube item matching nothing stays undated (posted_at "") —
+ *   it still appears in the gallery, but is excluded from day buckets
+ *   rather than guessed into one.
  *
  * Matching is one-to-one per (clip, platform): when two live items claim the
  * same slot (the same hook reposted), the closest in time wins and the other
@@ -411,14 +422,21 @@ export function mergeLiveIntoClips(
         return;
       }
 
+      // Undated YouTube items never claim a saved clip by text alone here:
+      // with no post time to guard on, a reused hook prefix would let them
+      // land on an old saved clip instead of their dated TikTok/Instagram
+      // twin. They are matched by external id above, anchored to dated
+      // twins below, and only fall back to a saved clip in the deferred
+      // pass once no dated twin explains them (and unambiguously).
+      if (entry.platform === "youtube") return;
+
       const byHook = containment(entry.tokens, clipHookTokens[clipIdx] ?? new Set());
       const byCaption = containment(entry.tokens, clipCaptionTokens[clipIdx] ?? new Set());
       const best = byHook.score >= byCaption.score ? byHook : byCaption;
       const tier = best.score >= 0.999 ? 1 : best.score >= DB_FUZZY_MIN ? 2 : null;
       if (tier === null) return;
       if (tier === 1 ? best.overlap < 2 : best.overlap < 3) return;
-      // Dated items must sit near the clip's post time to claim its slot;
-      // undated (YouTube) items rely on the text score alone.
+      // Dated items must sit near the clip's post time to claim its slot.
       if (entryMs !== null && !(timeDiffMs <= MATCH_TIME_GUARD_MS)) return;
       candidates.push({ entry: entryIdx, clip: clipIdx, tier, score: best.score, timeDiffMs });
     });
@@ -470,10 +488,17 @@ export function mergeLiveIntoClips(
     groups.push([pair.a, pair.b]);
   }
 
-  /* Undated YouTube items adopt a dated twin's clip/group when unambiguous. */
+  /* Undated YouTube items adopt a dated twin's clip/group when unambiguous.
+   * A lone dated TikTok/Instagram item is an anchor too: when a creative is
+   * live on TikTok + Shorts but its Instagram twin has not landed (or did
+   * not pair up), its Short must still join the TikTok card instead of
+   * showing as a dash there and an undated orphan at the end. */
   type AnchorTarget =
     | { kind: "clip"; clip: number; entryIdxs: number[] }
-    | { kind: "group"; group: number[] };
+    | { kind: "group"; group: number[] }
+    | { kind: "singleton"; entryIdx: number };
+  const anchorEntryIdxs = (target: AnchorTarget): number[] =>
+    target.kind === "clip" ? target.entryIdxs : target.kind === "group" ? target.group : [target.entryIdx];
   const anchors: AnchorTarget[] = [];
   savedClips.forEach((_, clipIdx) => {
     const datedIdxs = entries
@@ -482,26 +507,47 @@ export function mergeLiveIntoClips(
     if (datedIdxs.length > 0) anchors.push({ kind: "clip", clip: clipIdx, entryIdxs: datedIdxs });
   });
   for (const group of groups) anchors.push({ kind: "group", group });
+  entries.forEach((entry, idx) => {
+    if (entry.platform === "youtube" || entry.iso === null) return;
+    if (entryClip.has(idx) || grouped.has(idx)) return;
+    anchors.push({ kind: "singleton", entryIdx: idx });
+  });
 
   const youtubeAssigned = new Set<number>();
+  const consumedSingletons = new Set<number>();
   entries.forEach((entry, idx) => {
     if (entry.platform !== "youtube" || entryClip.has(idx)) return;
     const scored = anchors.map((target) => {
-      const idxs = target.kind === "clip" ? target.entryIdxs : target.group;
       let best = 0;
       let bestOverlap = 0;
-      for (const targetIdx of idxs) {
+      let bestEntryIdx = -1;
+      for (const targetIdx of anchorEntryIdxs(target)) {
         const hit = containment(entry.tokens, entries[targetIdx]?.tokens ?? new Set());
         if (hit.score > best) {
           best = hit.score;
           bestOverlap = hit.overlap;
+          bestEntryIdx = targetIdx;
         }
       }
-      return { target, score: best, overlap: bestOverlap };
+      return { target, score: best, overlap: bestOverlap, bestEntryIdx };
     });
     scored.sort((a, b) => b.score - a.score);
     const best = scored[0];
-    const second = scored[1]?.score ?? 0;
+    // The margin is measured against the best *different* creative: two
+    // anchors whose texts are near-identical (e.g. an unpaired TikTok and
+    // Instagram item of one creative) are the same explanation, not rivals.
+    let second = 0;
+    if (best && best.bestEntryIdx >= 0) {
+      const bestTokens = entries[best.bestEntryIdx]?.tokens ?? new Set<string>();
+      for (const rival of scored.slice(1)) {
+        if (rival.score <= 0) break;
+        const rivalTokens =
+          rival.bestEntryIdx >= 0 ? (entries[rival.bestEntryIdx]?.tokens ?? new Set<string>()) : new Set<string>();
+        if (containment(bestTokens, rivalTokens).score >= GROUP_MIN) continue;
+        second = rival.score;
+        break;
+      }
+    }
     if (
       !best ||
       best.score < ANCHOR_MIN ||
@@ -515,12 +561,54 @@ export function mergeLiveIntoClips(
       clipPlatformUsed.add(slot);
       entryClip.set(idx, best.target.clip);
       youtubeAssigned.add(idx);
-    } else {
+    } else if (best.target.kind === "group") {
       if (best.target.group.some((member) => entries[member]?.platform === "youtube")) return;
       best.target.group.push(idx);
       youtubeAssigned.add(idx);
+    } else {
+      if (consumedSingletons.has(best.target.entryIdx)) return;
+      consumedSingletons.add(best.target.entryIdx);
+      groups.push([best.target.entryIdx, idx]);
+      grouped.add(best.target.entryIdx);
+      grouped.add(idx);
+      youtubeAssigned.add(idx);
     }
   });
+
+  /* Remaining undated YouTube items may still belong to a saved clip that
+   * has no dated feed twin (its TikTok/Instagram items rotated out of the
+   * feed). Only an unambiguous winner claims them: the best saved clip
+   * must beat the runner-up by the anchor margin, so a reused hook prefix
+   * shared by several saved clips never guesses one onto the wrong card. */
+  type DeferredCandidate = { entry: number; clip: number; tier: number; score: number };
+  const deferred: DeferredCandidate[] = [];
+  entries.forEach((entry, idx) => {
+    if (entry.platform !== "youtube" || entryClip.has(idx) || youtubeAssigned.has(idx)) return;
+    const scoredSaved = savedClips
+      .map((_, clipIdx) => {
+        const byHook = containment(entry.tokens, clipHookTokens[clipIdx] ?? new Set());
+        const byCaption = containment(entry.tokens, clipCaptionTokens[clipIdx] ?? new Set());
+        const bestHit = byHook.score >= byCaption.score ? byHook : byCaption;
+        return { clipIdx, score: bestHit.score, overlap: bestHit.overlap };
+      })
+      .filter((hit) => hit.score >= DB_FUZZY_MIN)
+      .sort((a, b) => b.score - a.score || a.clipIdx - b.clipIdx);
+    const bestHit = scoredSaved[0];
+    if (!bestHit) return;
+    const tier = bestHit.score >= 0.999 ? 1 : 2;
+    if (tier === 1 ? bestHit.overlap < 2 : bestHit.overlap < 3) return;
+    if (bestHit.score - (scoredSaved[1]?.score ?? 0) < ANCHOR_MARGIN) return;
+    deferred.push({ entry: idx, clip: bestHit.clipIdx, tier, score: bestHit.score });
+  });
+  deferred.sort((a, b) => a.tier - b.tier || b.score - a.score || a.entry - b.entry || a.clip - b.clip);
+  for (const candidate of deferred) {
+    if (entryClip.has(candidate.entry) || youtubeAssigned.has(candidate.entry)) continue;
+    const slot = `${candidate.clip}:youtube`;
+    if (clipPlatformUsed.has(slot)) continue;
+    clipPlatformUsed.add(slot);
+    entryClip.set(candidate.entry, candidate.clip);
+    youtubeAssigned.add(candidate.entry);
+  }
 
   /* Remaining unmatched entries become singleton synthetic clips. */
   entries.forEach((entry, idx) => {

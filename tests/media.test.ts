@@ -7,6 +7,7 @@ import {
   findMediaForClip,
   hasPlayablePreview,
   parseMediaManifest,
+  resolveMediaForClips,
   resolvePreview,
   resolveThumbSources,
   type MediaManifest,
@@ -231,7 +232,7 @@ describe("findMediaForClip with the real manifest and real feed texts", () => {
     expect(media?.thumbUrl).toBe("https://stats.sneaky.cv/media/n13.jpg");
   });
 
-  it("any one of several keys matches, and the first entry wins", () => {
+  it("any one of several keys matches, and the longest key wins", () => {
     const multi = parseMediaManifest({
       base: "https://stats.sneaky.cv/media/",
       clips: [
@@ -243,11 +244,79 @@ describe("findMediaForClip with the real manifest and real feed texts", () => {
     expect(media?.videoUrl).toBe("https://stats.sneaky.cv/media/n17.mp4");
   });
 
+  it("a later clip's specific key beats an older clip's generic prefix entry, in either manifest order", () => {
+    // The 2026-12-16 bug: the new "0 seconds" creative reuses the Dec-14
+    // clip's hook prefix. Its own longer key must win over the generic
+    // "aternos: 4 hours queue" -> n10 entry wherever that entry sits.
+    const specific = { keys: ["aternos: 4 hours queue. pilaris: 0 seconds"], video: "n19.mp4", thumb: "n19.jpg" };
+    const generic = { keys: ["aternos: 4 hours queue"], video: "n10.mp4", thumb: "n10.jpg" };
+    const hook = "aternos: 4 hours queue. pilaris: 0 seconds. free 4 GB, 24/7, no ads. pilaris.pro #minecraft";
+    for (const clips of [[generic, specific], [specific, generic]]) {
+      const m = parseMediaManifest({ base: "https://stats.sneaky.cv/media/", clips });
+      expect(findMediaForClip({ hook }, m)?.videoUrl).toBe("https://stats.sneaky.cv/media/n19.mp4");
+      expect(findMediaForClip({ hook }, m)?.thumbUrl).toBe("https://stats.sneaky.cv/media/n19.jpg");
+      // The older creative still resolves to its own file through the generic key.
+      const old = findMediaForClip({ hook: "aternos: 4 hours queue. pilaris: you are in. free minecraft server" }, m);
+      expect(old?.videoUrl).toBe("https://stats.sneaky.cv/media/n10.mp4");
+    }
+  });
+
   it("returns null for unmatched clips and for a missing manifest", () => {
     expect(findMediaForClip({ hook: "brand new clip about dragons and queues" }, manifest)).toBeNull();
     expect(findMediaForClip({ hook: "aternos slept at midnight" }, null)).toBeNull();
     expect(findMediaForClip({ hook: "", caption: null }, manifest)).toBeNull();
     expect(findMediaForClip({}, manifest)).toBeNull();
+  });
+});
+
+describe("resolveMediaForClips (a file stays with its own creative)", () => {
+  const oldSaved = clipWith({
+    id: "clip_2026-12-14_1022",
+    posted_at: "2026-12-14T08:22:00.000Z",
+    hook: "aternos: 4 hours queue / pilaris: you are in",
+  });
+  const oldRepost = clipWith({
+    id: "live-ig-Dg7HD6nyU3V",
+    posted_at: "2026-12-14T09:16:29.000Z",
+    hook: "aternos: 4 hours queue. pilaris: you are in. free minecraft server, 4 GB RAM, no ads, no card, 24/7. pilaris.pro",
+  });
+  const newClip = clipWith({
+    id: "live-tt-new",
+    posted_at: "2026-12-16T08:59:00.000Z",
+    hook: "aternos: 4 hours queue. pilaris: 0 seconds. free 4 GB, 24/7, no ads. pilaris.pro #minecraft #aternos #freehosting #fyp",
+  });
+
+  it("keeps the file for the older creative and its reposts, and demotes the divergent newer clip", () => {
+    // Per-clip matching alone claims n10 for the new clip too (shared hook
+    // prefix) — that was the wrong-preview bug. Across the gallery, the
+    // Dec-14 creative owns n10; the Dec-16 "0 seconds" clip has different
+    // identifying text, so it must not inherit another clip's footage.
+    expect(findMediaForClip(newClip, manifest)?.videoUrl).toBe("https://stats.sneaky.cv/media/n10.mp4");
+    const resolved = resolveMediaForClips([newClip, oldRepost, oldSaved], manifest);
+    expect(resolved.get(oldSaved.id)?.videoUrl).toBe("https://stats.sneaky.cv/media/n10.mp4");
+    expect(resolved.get(oldRepost.id)?.videoUrl).toBe("https://stats.sneaky.cv/media/n10.mp4");
+    expect(resolved.has(newClip.id)).toBe(false);
+  });
+
+  it("gives the newer clip its own file once the manifest carries its specific entry", () => {
+    const withSpecific = parseMediaManifest({
+      base: "https://stats.sneaky.cv/media/",
+      clips: [
+        ...REAL_MANIFEST_PAYLOAD.clips,
+        { keys: ["aternos: 4 hours queue. pilaris: 0 seconds"], video: "n19.mp4", thumb: "n19.jpg" },
+      ],
+    });
+    const resolved = resolveMediaForClips([oldSaved, oldRepost, newClip], withSpecific);
+    expect(resolved.get(newClip.id)?.videoUrl).toBe("https://stats.sneaky.cv/media/n19.mp4");
+    expect(resolved.get(newClip.id)?.thumbUrl).toBe("https://stats.sneaky.cv/media/n19.jpg");
+    expect(resolved.get(oldSaved.id)?.videoUrl).toBe("https://stats.sneaky.cv/media/n10.mp4");
+  });
+
+  it("leaves single-match and unmatched clips untouched, and null for a missing manifest", () => {
+    const resolved = resolveMediaForClips([oldSaved, clipWith({ id: "x", hook: "dragons" })], manifest);
+    expect(resolved.get(oldSaved.id)?.thumbUrl).toBe("https://stats.sneaky.cv/media/n10.jpg");
+    expect(resolved.has("x")).toBe(false);
+    expect(resolveMediaForClips([oldSaved], null).size).toBe(0);
   });
 });
 

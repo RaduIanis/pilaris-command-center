@@ -21,7 +21,7 @@ import { ConsolePanel } from "./ConsolePanel";
 import { DiscordPanel } from "./DiscordPanel";
 import { dashboardLoadState } from "@/lib/loading";
 import { useLiveFeed } from "@/lib/useLiveFeed";
-import { findMediaForClip, hasPlayablePreview } from "@/lib/media";
+import { hasPlayablePreview, resolveMediaForClips, type ResolvedMedia } from "@/lib/media";
 import { useMediaManifest } from "@/lib/useMediaManifest";
 import { EngagementBars, ViewsChartPanel } from "./Charts";
 import { ClipPlayer } from "./ClipPlayer";
@@ -99,6 +99,10 @@ export function LiveOverview({
 
   const mergedChannels = useMemo(() => mergeChannels(channels, feed), [channels, feed]);
   const mergedClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
+  // Same gallery-wide media resolution as the Clips tab: a manifest file
+  // stays with its own creative instead of leaking to a newer clip that
+  // reuses the same hook prefix (see resolveMediaForClips).
+  const mediaByClipId = useMemo(() => resolveMediaForClips(mergedClips, manifest), [mergedClips, manifest]);
 
   const channelOf = (platform: (typeof PLATFORMS)[number]) =>
     mergedChannels.find((channel) => channel.platform === platform) ?? null;
@@ -197,7 +201,7 @@ export function LiveOverview({
           <div className="panel p-5 md:p-6">
             <Label>Best clip</Label>
             {best ? (
-              <BestClip entry={best} onPlay={() => setPlaying(best.clip)} manifest={manifest} />
+              <BestClip entry={best} onPlay={() => setPlaying(best.clip)} media={mediaByClipId.get(best.clip.id) ?? null} />
             ) : (
               <div className="mt-4">
                 <EmptyState title="No clip views yet" hint="Clips with TikTok, Shorts or Instagram numbers show up here." />
@@ -220,7 +224,7 @@ export function LiveOverview({
       )}
 
       {playing ? (
-        <ClipPlayer clip={playing} media={findMediaForClip(playing, manifest)} onClose={() => setPlaying(null)} />
+        <ClipPlayer clip={playing} media={mediaByClipId.get(playing.id) ?? null} onClose={() => setPlaying(null)} />
       ) : null}
     </div>
   );
@@ -355,15 +359,14 @@ function OverviewSkeleton() {
 
 function BestClip({
   entry,
-  manifest,
+  media,
   onPlay,
 }: {
   entry: TopClipEntry;
-  manifest: ReturnType<typeof useMediaManifest>;
+  media: ResolvedMedia | null;
   onPlay: () => void;
 }) {
   const { clip } = entry;
-  const media = findMediaForClip(clip, manifest);
   const engagement: ReactNode =
     entry.engagement === null ? (
       "—"

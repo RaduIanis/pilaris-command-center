@@ -264,6 +264,78 @@ describe("mergeLiveIntoClips new-clip shapes", () => {
   });
 });
 
+describe("owner-reported 2026-12-16 clips (reused hook prefix, Short before Instagram)", () => {
+  const NOW16 = new Date("2026-12-16T09:20:00Z");
+  const savedDec14 = makeClip({
+    id: "clip_2026-12-14_1022",
+    posted_at: "2026-12-14T08:22:00.000Z",
+    hook: "aternos: 4 hours queue / pilaris: you are in",
+    tiktok: { views: 320 },
+    instagram: { views: 371, likes: 5, comments: 0 },
+  });
+  const feed16 = feedOf({
+    updated_at: "2026-12-16T09:20:00Z",
+    tiktok: {
+      updated_at: "2026-12-16T09:19:00Z",
+      items: [
+        { dur: "00:08", title: "aternos: 4 hours queue. pilaris: 0 seconds. free 4 GB, 24/7, no ads. pilaris.pro #minecraft #aternos #freehosting #fyp", date: "Dec 16, 10:59\u202fAM", views: 4, likes: 1, comments: 0 },
+        { dur: "00:12", title: "aternos: 4 hours queue. pilaris: you are in. #minecraft #aternos #minecraftserver #fyp", date: "Dec 14, 10:22\u202fAM", views: 471, likes: 5, comments: 4 },
+      ],
+    },
+    youtube: {
+      updated_at: "2026-12-16T09:19:00Z",
+      items: [
+        { id: "IAV-HKpXOQs", views: 7, title: "aternos: 4 hours queue. pilaris: 0 seconds.", likes: 1 },
+      ],
+    },
+  });
+
+  it("lands the Short's views on today's TikTok card, not on the older saved clip with the same hook prefix", () => {
+    const merged = mergeLiveIntoClips([savedDec14], feed16, NOW16);
+    const today = merged.find((clip) => clip.id === "live-yt-IAV-HKpXOQs") as Clip;
+    expect(today).toBeTruthy();
+    expect(today.stats.tiktok.views).toBe(4);
+    expect(today.stats.youtube.views).toBe(7);
+    expect(today.stats.instagram.views).toBeNull();
+    expect(bucharestDay(today.posted_at)).toBe("2026-12-16");
+    expect(today.url).toBe("https://www.youtube.com/shorts/IAV-HKpXOQs");
+
+    const dec14 = merged.find((clip) => clip.id === "clip_2026-12-14_1022") as Clip;
+    expect(dec14.stats.youtube.views).toBeNull();
+    expect(dec14.stats.tiktok.views).toBe(471);
+    // No undated orphan card for the Short, and no views invented or lost.
+    expect(merged).toHaveLength(2);
+    expect(merged.filter((clip) => clip.stats.youtube.views === 7)).toHaveLength(1);
+  });
+
+  it("shows a TikTok+Shorts clip as one card while it is live, and no card once it leaves the feed (deleted)", () => {
+    const withDeleted = feedOf({
+      updated_at: "2026-12-16T09:20:00Z",
+      tiktok: {
+        items: [
+          { dur: "00:08", title: "aternos slept at 12. pilaris does not sleep. free 4 GB -> pilaris.pro #minecraft", date: "Dec 16, 10:24\u202fAM", views: 3, likes: 0, comments: 0 },
+        ],
+      },
+      youtube: {
+        items: [
+          { id: "ZZZZZZZZZZZ", views: 2, title: "aternos slept at 12. pilaris does not sleep.", likes: 0 },
+        ],
+      },
+    });
+    const live = mergeLiveIntoClips([], withDeleted, NOW16);
+    const cards = live.filter((clip) => clip.hook.includes("slept at 12"));
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.stats.tiktok.views).toBe(3);
+    expect(cards[0]?.stats.youtube.views).toBe(2);
+    expect(bucharestDay(cards[0]?.posted_at as string)).toBe("2026-12-16");
+
+    // Deleted from TikTok/YouTube: the feed no longer lists it, so the
+    // dashboard must not keep showing it as an active clip.
+    const afterDelete = mergeLiveIntoClips([], feedOf({ updated_at: "2026-12-16T09:20:00Z" }), NOW16);
+    expect(afterDelete.some((clip) => clip.hook.includes("slept at 12"))).toBe(false);
+  });
+});
+
 /**
  * The three clips the owner posted on 2026-12-15 (10:15, 13:05, 16:45
  * Bucharest) in their real feed shapes: TikTok title + display date only,

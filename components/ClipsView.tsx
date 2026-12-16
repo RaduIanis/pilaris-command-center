@@ -9,7 +9,7 @@ import { winRate } from "@/lib/overview";
 import { clipEngagement, clipSummary, hasChannelData, sumChannel } from "@/lib/stats";
 import { dashboardLoadState } from "@/lib/loading";
 import { useLiveFeed } from "@/lib/useLiveFeed";
-import { findMediaForClip, hasPlayablePreview, type MediaManifest } from "@/lib/media";
+import { hasPlayablePreview, resolveMediaForClips, type ResolvedMedia } from "@/lib/media";
 import { useMediaManifest } from "@/lib/useMediaManifest";
 import { ClipPlayer } from "./ClipPlayer";
 import { ClipReviewDrawer, type ReviewDraft } from "./ClipReviewDrawer";
@@ -61,6 +61,10 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
     }
   }
   const displayClips = useMemo(() => mergeLiveIntoClips(clips, feed), [clips, feed]);
+  // Per-clip manifest media across the whole gallery: a file stays with the
+  // creative it was made for, so a newer clip reusing an old hook prefix
+  // never inherits the older clip's preview (see resolveMediaForClips).
+  const mediaByClipId = useMemo(() => resolveMediaForClips(displayClips, manifest), [displayClips, manifest]);
   const [platform, setPlatform] = useState<"all" | Platform>("all");
   // Recent (newest first) is the landing order: the newest clip is always
   // the first card, on every platform.
@@ -251,7 +255,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       ) : loadState === "error" ? (
         <LoadError onRetry={() => void handleRetry()} />
       ) : mode === "arena" ? (
-        <Arena clips={clips} setClips={setClips} manifest={manifest} />
+        <Arena clips={clips} setClips={setClips} mediaByClipId={mediaByClipId} />
       ) : (
         <div className="data-fade-in">
           <div className="mb-5 flex flex-wrap items-center gap-2">
@@ -323,7 +327,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
               {visible.map((clip) => {
                 const summary = clipSummary(clip.stats);
                 const engagement = summary.engagement;
-                const media = findMediaForClip(clip, manifest);
+                const media = mediaByClipId.get(clip.id) ?? null;
                 return (
                   <article key={clip.id} className="panel overflow-hidden">
                     <Thumb
@@ -467,7 +471,7 @@ export function ClipsView({ initialClips }: { initialClips: Clip[] }) {
       )}
 
       {playing ? (
-        <ClipPlayer clip={playing} media={findMediaForClip(playing, manifest)} onClose={() => setPlaying(null)} />
+        <ClipPlayer clip={playing} media={mediaByClipId.get(playing.id) ?? null} onClose={() => setPlaying(null)} />
       ) : null}
       {reviewing ? (
         <ClipReviewDrawer
@@ -544,11 +548,11 @@ function channelSummary(clip: Clip) {
 function Arena({
   clips,
   setClips,
-  manifest,
+  mediaByClipId,
 }: {
   clips: Clip[];
   setClips: Dispatch<SetStateAction<Clip[]>>;
-  manifest: MediaManifest | null;
+  mediaByClipId: Map<string, ResolvedMedia>;
 }) {
   const [pair, setPair] = useState<[string, string] | null>(() =>
     clips.length >= 2 ? [clips[0].id, clips[1].id] : null,
@@ -636,7 +640,7 @@ function Arena({
               onClick={() => vote(clip, opponent)}
               className="panel overflow-hidden text-left transition-colors hover:border-lime/40 disabled:opacity-60"
             >
-              <Thumb clip={clip} media={findMediaForClip(clip, manifest)} />
+              <Thumb clip={clip} media={mediaByClipId.get(clip.id) ?? null} />
               <div className="p-4">
                 <p className="text-[15px] leading-snug text-[#f2f2f4]">{clip.hook}</p>
                 <div className="mt-3 flex items-end justify-between">
